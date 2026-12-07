@@ -127,6 +127,27 @@ u32 XenosGraphicsDriverBase::GetResolutionScaleY() const {
       1, graphics_settings_ != nullptr ? graphics_settings_->resolution_scale_y.Get() : 1));
 }
 
+PipelinePrecompileProgress XenosGraphicsDriverBase::GetPipelinePrecompileProgress() const {
+  return pipeline_precompile_.Get();
+}
+
+ScopeGuard XenosGraphicsDriverBase::OnPipelinePrecompileProgress(
+    MoveOnlyFunction<void(const PipelinePrecompileProgress&)> fn) {
+  return pipeline_precompile_.Subscribe(std::move(fn));
+}
+
+void XenosGraphicsDriverBase::ReleaseTitleHold() {
+  pipeline_precompile_.ReleaseHold();
+}
+
+bool XenosGraphicsDriverBase::IsTitleStartHeld() const {
+  return pipeline_precompile_.IsHoldRequested();
+}
+
+bool XenosGraphicsDriverBase::WaitForTitleStart(const std::stop_token& stop) {
+  return pipeline_precompile_.WaitForTitleStart(stop);
+}
+
 i32 XenosGraphicsDriverBase::GetAnisotropicOverride() const {
   return graphics_settings_ != nullptr ? graphics_settings_->anisotropic_override.Get() : 3;
 }
@@ -190,7 +211,12 @@ Result<void> XenosGraphicsDriverBase::AttachTitle(const TitleInfo& info, IPhysic
   }
   vsync_worker_thread_ = std::move(*thread);
 
-  if (const std::filesystem::path cache_root = REX_PATHS().cache_root.Get(); !cache_root.empty()) {
+  // A launch without shader storage reports kNotStarted and never holds the title.
+  const std::filesystem::path cache_root = REX_PATHS().cache_root.Get();
+  const bool storage_used = !cache_root.empty() && store_shaders.Get() && command_processor_;
+  pipeline_precompile_.Reset(storage_used && precompile_hold_title.Get(),
+                             std::chrono::seconds(std::max(precompile_hold_timeout_s.Get(), 0)));
+  if (storage_used) {
     REX_TRY_VOID(InitializeShaderStorage(cache_root, title_info_.title_id, false));
   }
 
@@ -198,6 +224,8 @@ Result<void> XenosGraphicsDriverBase::AttachTitle(const TitleInfo& info, IPhysic
 }
 
 void XenosGraphicsDriverBase::DetachTitle() {
+  // A title held for its pipelines is being unloaded; nothing must wait on them anymore.
+  pipeline_precompile_.ReleaseHold();
   vsync_worker_running_ = false;
   vsync_worker_thread_ = ScopeGuard();
 
@@ -205,6 +233,8 @@ void XenosGraphicsDriverBase::DetachTitle() {
     command_processor_->Shutdown();
     command_processor_.reset();
   }
+  // Creation stopped with the command processor, so the progress would otherwise stay kCreating.
+  pipeline_precompile_.Reset(false, std::chrono::seconds(0));
   shader_storage_opened_ = false;
   physical_memory_ = nullptr;
   write_watch_ = nullptr;

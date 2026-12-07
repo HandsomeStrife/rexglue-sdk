@@ -39,6 +39,9 @@
 #include <rex/memory.h>
 #include "gpu/xenos/draw_state.h"
 #include "gpu/xenos/pipeline_priority.h"
+#include "gpu/xenos/pipeline_precompile_tracker.h"
+#include "gpu/xenos/xenos_graphics_driver_base.h"
+#include <rex/utility.h>
 #include "gpu/xenos/pipeline/shader/spirv_builder.h"
 #include "gpu/xenos/pipeline/shader/spirv_translator.h"
 #include <rex/string/text.h>
@@ -198,6 +201,18 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
     std::lock_guard<std::mutex> lock(creation_request_lock_);
     startup_loading_ = false;
   }
+
+  // Vulkan creates the stored pipelines on this thread as before, but reports the progress, and
+  // every return before they are queued ends it, so a title held for it starts.
+  PipelinePrecompileTracker& precompile =
+      command_processor_.GetGraphicsDriver().GetPipelinePrecompileTracker();
+  precompile.BeginTranslating();
+  bool precompile_queued = false;
+  ScopeGuard precompile_finish_guard([&precompile, &precompile_queued] {
+    if (!precompile_queued) {
+      precompile.Finish();
+    }
+  });
 
   auto shader_storage_root = cache_root / "shaders";
   auto shader_storage_shareable_root = shader_storage_root / "shareable";
@@ -444,18 +459,22 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
     }
     creation_thread_count = std::min(creation_thread_count, pipeline_creations.size());
 
+    precompile.BeginCreating(static_cast<u32>(pipeline_creations.size()));
+    precompile_queued = true;
     std::atomic<size_t> next_creation_index(0);
     std::atomic<size_t> created_pipeline_count(0);
     auto creation_worker = [this, &pipeline_creations, &next_creation_index,
-                            &created_pipeline_count]() {
+                            &created_pipeline_count, &precompile]() {
       while (true) {
         size_t creation_index = next_creation_index.fetch_add(1);
         if (creation_index >= pipeline_creations.size()) {
           break;
         }
-        if (CreatePipeline(pipeline_creations[creation_index])) {
+        const bool created = CreatePipeline(pipeline_creations[creation_index]);
+        if (created) {
           created_pipeline_count.fetch_add(1);
         }
+        precompile.CountPipeline(!created);
       }
     };
 

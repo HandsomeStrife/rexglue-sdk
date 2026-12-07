@@ -12,11 +12,13 @@
 
 #include <string>
 
+#include <rex/gpu/pipeline_precompile.h>
 #include <rex/module.h>
 #include <rex/platform.h>
 #include <rex/setting.h>
 #include <rex/settings_registry.h>
 #include <rex/types.h>
+#include <rex/utility.h>
 
 namespace rex::gpu {
 
@@ -55,7 +57,7 @@ class REX_GPU_API GraphicsSettings final : public SettingOwner {
  * Vd calls and GPU register accesses to a Xenos driver. With no driver a project that presents
  * itself calls ReportFrame and UISystem::DrawOverlays from its own present.
  */
-REX_DECLARE_INTERFACE(IGraphicsSystem, 4)
+REX_DECLARE_INTERFACE(IGraphicsSystem, 5)
   virtual GraphicsSettings& GetSettings() = 0;
 
   virtual bool HasDriver() const = 0;
@@ -70,6 +72,29 @@ REX_DECLARE_INTERFACE(IGraphicsSystem, 4)
 
   /** Returns the frame counters. Any thread. The result is a snapshot. */
   virtual FrameStats GetFrameStats() const = 0;
+
+  /**
+   * Returns the progress of creating the title's stored pipelines. Any thread, cheap, meant to be
+   * polled once a frame by an "optimising shaders" screen. Not started without a Xenos driver.
+   */
+  virtual PipelinePrecompileProgress GetPipelinePrecompileProgress() const = 0;
+
+  /**
+   * Calls a function on every phase change of the stored pipeline creation, and at most every
+   * 50 ms while creating. It runs on a GPU worker thread, so it must copy the value and return
+   * without blocking or touching the UI.
+   *
+   * @param fn The function, called until the guard is reset.
+   * @return The guard that unregisters the function. Empty without a Xenos driver.
+   */
+  [[nodiscard]] virtual ScopeGuard OnPipelinePrecompileProgress(
+      MoveOnlyFunction<void(const PipelinePrecompileProgress&)> fn) = 0;
+
+  /**
+   * Starts a title held by gpu.xenos.precompile_hold_title now, for a Skip button. Creation goes
+   * on in the background. Any thread, any time, and does nothing when the title is not held.
+   */
+  virtual void ReleaseTitleHold() = 0;
 };
 
 }  // namespace rex::gpu

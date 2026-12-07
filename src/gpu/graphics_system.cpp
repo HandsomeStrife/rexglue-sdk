@@ -46,6 +46,31 @@ bool GraphicsSystem::HasXenos() const {
   return state_->xenos != nullptr;
 }
 
+rex::gpu::PipelinePrecompileProgress GraphicsSystem::GetPipelinePrecompileProgress() const {
+  return state_->xenos != nullptr ? state_->xenos->GetPipelinePrecompileProgress()
+                                  : rex::gpu::PipelinePrecompileProgress{};
+}
+
+ScopeGuard GraphicsSystem::OnPipelinePrecompileProgress(
+    MoveOnlyFunction<void(const rex::gpu::PipelinePrecompileProgress&)> fn) {
+  return state_->xenos != nullptr ? state_->xenos->OnPipelinePrecompileProgress(std::move(fn))
+                                  : ScopeGuard();
+}
+
+void GraphicsSystem::ReleaseTitleHold() {
+  if (state_->xenos != nullptr) {
+    state_->xenos->ReleaseTitleHold();
+  }
+}
+
+bool GraphicsSystem::IsTitleStartHeld() const {
+  return state_->xenos != nullptr && state_->xenos->IsTitleStartHeld();
+}
+
+bool GraphicsSystem::WaitForTitleStart(const std::stop_token& stop) {
+  return state_->xenos == nullptr || state_->xenos->WaitForTitleStart(stop);
+}
+
 void GraphicsSystem::ReportFrame() {
   state_->CountFrame();
 }
