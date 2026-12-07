@@ -245,6 +245,10 @@ class VulkanPresenter final : public Presenter {
 
   enum GuestOutputPaintPipelineLayoutIndex : u8 {
     kGuestOutputPaintPipelineLayoutIndexBilinear,
+    kGuestOutputPaintPipelineLayoutIndexCasSharpen,
+    kGuestOutputPaintPipelineLayoutIndexCasResample,
+    kGuestOutputPaintPipelineLayoutIndexFsrEasu,
+    kGuestOutputPaintPipelineLayoutIndexFsrRcas,
 
     kGuestOutputPaintPipelineLayoutCount,
   };
@@ -255,6 +259,17 @@ class VulkanPresenter final : public Presenter {
       case GuestOutputPaintEffect::kBilinear:
       case GuestOutputPaintEffect::kBilinearDither:
         return kGuestOutputPaintPipelineLayoutIndexBilinear;
+      case GuestOutputPaintEffect::kCasSharpen:
+      case GuestOutputPaintEffect::kCasSharpenDither:
+        return kGuestOutputPaintPipelineLayoutIndexCasSharpen;
+      case GuestOutputPaintEffect::kCasResample:
+      case GuestOutputPaintEffect::kCasResampleDither:
+        return kGuestOutputPaintPipelineLayoutIndexCasResample;
+      case GuestOutputPaintEffect::kFsrEasu:
+        return kGuestOutputPaintPipelineLayoutIndexFsrEasu;
+      case GuestOutputPaintEffect::kFsrRcas:
+      case GuestOutputPaintEffect::kFsrRcasDither:
+        return kGuestOutputPaintPipelineLayoutIndexFsrRcas;
       default:
         REX_UNHANDLED_CASE(effect);
         return kGuestOutputPaintPipelineLayoutCount;
@@ -295,6 +310,8 @@ class VulkanPresenter final : public Presenter {
     static constexpr u32 kSubmissionCount = 3;
 
     struct GuestOutputPaintPipeline {
+      /** Created on initialization. */
+      VkPipeline intermediate_pipeline = VK_NULL_HANDLE;
       /** Created during guest output painting for the current swapchain render pass and format. */
       VkPipeline swapchain_pipeline = VK_NULL_HANDLE;
       VkFormat swapchain_format = VK_FORMAT_UNDEFINED;
@@ -303,8 +320,11 @@ class VulkanPresenter final : public Presenter {
     enum GuestOutputDescriptorSet : u8 {
       kGuestOutputDescriptorSetGuestOutput0Sampled,
 
-      kGuestOutputDescriptorSetCount =
+      kGuestOutputDescriptorSetIntermediate0Sampled =
           kGuestOutputDescriptorSetGuestOutput0Sampled + kGuestOutputMailboxSize,
+
+      kGuestOutputDescriptorSetCount =
+          kGuestOutputDescriptorSetIntermediate0Sampled + kMaxGuestOutputPaintEffects - 1,
     };
 
     struct UISetupCommandBuffer {
@@ -389,6 +409,14 @@ class VulkanPresenter final : public Presenter {
         guest_output_image_paint_refs;
     u64 guest_output_image_paint_last_submission = 0;
 
+    /** Intermediate images of the guest output paint effects, refreshed when painting. */
+    std::array<std::unique_ptr<GuestOutputImage>, kMaxGuestOutputPaintEffects - 1>
+        guest_output_intermediate_images;
+    /** Created and destroyed together with the images. */
+    std::array<VkFramebuffer, kMaxGuestOutputPaintEffects - 1>
+        guest_output_intermediate_framebuffers = {};
+    u64 guest_output_intermediate_image_last_submission = 0;
+
     /** Command buffers optionally run before the draw command buffer, outside the render pass. */
     std::vector<UISetupCommandBuffer> ui_setup_command_buffers;
     size_t ui_setup_command_buffer_current_index = SIZE_MAX;
@@ -424,6 +452,11 @@ class VulkanPresenter final : public Presenter {
   VkShaderModule guest_output_paint_vs_ = VK_NULL_HANDLE;
   std::array<VkShaderModule, static_cast<size_t>(GuestOutputPaintEffect::kCount)>
       guest_output_paint_fs_ = {};
+  /**
+   * Not compatible with the swapchain render pass even with the same format, as its dependencies
+   * differ (shader read, then color attachment, then shader read).
+   */
+  VkRenderPass guest_output_intermediate_render_pass_ = VK_NULL_HANDLE;
 
   /** Increases whenever a new guest output image is initialized, as a reused handle may differ. */
   u64 guest_output_image_next_version_ = 0;

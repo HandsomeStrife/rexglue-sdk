@@ -43,6 +43,13 @@ namespace vulkan {
 namespace shaders {
 #include "../shaders/vulkan_spirv/guest_output_bilinear_dither_ps.h"
 #include "../shaders/vulkan_spirv/guest_output_bilinear_ps.h"
+#include "../shaders/vulkan_spirv/guest_output_ffx_cas_resample_dither_ps.h"
+#include "../shaders/vulkan_spirv/guest_output_ffx_cas_resample_ps.h"
+#include "../shaders/vulkan_spirv/guest_output_ffx_cas_sharpen_dither_ps.h"
+#include "../shaders/vulkan_spirv/guest_output_ffx_cas_sharpen_ps.h"
+#include "../shaders/vulkan_spirv/guest_output_ffx_fsr_easu_ps.h"
+#include "../shaders/vulkan_spirv/guest_output_ffx_fsr_rcas_dither_ps.h"
+#include "../shaders/vulkan_spirv/guest_output_ffx_fsr_rcas_ps.h"
 #include "../shaders/vulkan_spirv/guest_output_triangle_strip_rect_vs.h"
 }  // namespace shaders
 
@@ -119,13 +126,23 @@ VulkanPresenter::~VulkanPresenter() {
     dfn.vkDestroyCommandPool(device, ui_setup_command_buffer.command_pool, nullptr);
   }
 
+  for (VkFramebuffer& framebuffer : paint_context_.guest_output_intermediate_framebuffers) {
+    objects::DestroyAndNullHandle(dfn.vkDestroyFramebuffer, device, framebuffer);
+  }
+  for (std::unique_ptr<GuestOutputImage>& image : paint_context_.guest_output_intermediate_images) {
+    image.reset();
+  }
   objects::DestroyAndNullHandle(dfn.vkDestroyDescriptorPool, device,
                                 paint_context_.guest_output_descriptor_pool);
   for (PaintContext::GuestOutputPaintPipeline& guest_output_paint_pipeline :
        paint_context_.guest_output_paint_pipelines) {
     objects::DestroyAndNullHandle(dfn.vkDestroyPipeline, device,
                                   guest_output_paint_pipeline.swapchain_pipeline);
+    objects::DestroyAndNullHandle(dfn.vkDestroyPipeline, device,
+                                  guest_output_paint_pipeline.intermediate_pipeline);
   }
+  objects::DestroyAndNullHandle(dfn.vkDestroyRenderPass, device,
+                                guest_output_intermediate_render_pass_);
 
   for (VkShaderModule& shader_module : guest_output_paint_fs_) {
     objects::DestroyAndNullHandle(dfn.vkDestroyShaderModule, device, shader_module);
@@ -1067,7 +1084,7 @@ Presenter::PaintResult VulkanPresenter::DriverPaintAndPresent(bool execute_ui_dr
         guest_output_properties, paint_context_.swapchain_extent.width,
         paint_context_.swapchain_extent.height, max_framebuffer_extent.width,
         max_framebuffer_extent.height, guest_output_paint_config);
-    if (guest_output_flow.has_effect) {
+    if (guest_output_flow.effect_count) {
       size_t guest_output_image_paint_ref_index = SIZE_MAX;
       size_t guest_output_image_paint_ref_new_index = SIZE_MAX;
       for (size_t i = 0; i < paint_context_.guest_output_image_paint_refs.size(); ++i) {
@@ -1122,8 +1139,104 @@ Presenter::PaintResult VulkanPresenter::DriverPaintAndPresent(bool execute_ui_dr
         dfn.vkUpdateDescriptorSets(device, 1, &guest_output_image_descriptor_write, 0, nullptr);
       }
 
-      {
-        GuestOutputPaintEffect swapchain_effect = guest_output_flow.effect;
+      // Create intermediate images of the needed sizes, and destroy the unneeded ones.
+      for (size_t i = 0; i < kMaxGuestOutputPaintEffects - 1; ++i) {
+        std::pair<u32, u32> intermediate_needed_size(0, 0);
+        if (i + 1 < guest_output_flow.effect_count) {
+          intermediate_needed_size = guest_output_flow.effect_output_sizes[i];
+        }
+        std::unique_ptr<GuestOutputImage>& intermediate_image_ptr_ref =
+            paint_context_.guest_output_intermediate_images[i];
+        VkExtent2D intermediate_current_extent =
+            intermediate_image_ptr_ref ? intermediate_image_ptr_ref->GetExtent() : VkExtent2D{};
+        if (intermediate_current_extent.width == intermediate_needed_size.first &&
+            intermediate_current_extent.height == intermediate_needed_size.second) {
+          continue;
+        }
+        if (!intermediate_needed_size.first || !intermediate_needed_size.second) {
+          // Not needed anymore, destroy once no longer in use.
+          if (intermediate_image_ptr_ref &&
+              paint_context_.submission_tracker.UpdateAndGetCompletedSubmission() >=
+                  paint_context_.guest_output_intermediate_image_last_submission) {
+            intermediate_image_ptr_ref.reset();
+            objects::DestroyAndNullHandle(dfn.vkDestroyFramebuffer, device,
+                                          paint_context_.guest_output_intermediate_framebuffers[i]);
+          }
+          continue;
+        }
+        // An image of the new size is needed now.
+        if (intermediate_image_ptr_ref) {
+          paint_context_.submission_tracker.AwaitSubmissionCompletion(
+              paint_context_.guest_output_intermediate_image_last_submission);
+          intermediate_image_ptr_ref.reset();
+          objects::DestroyAndNullHandle(dfn.vkDestroyFramebuffer, device,
+                                        paint_context_.guest_output_intermediate_framebuffers[i]);
+        }
+        intermediate_image_ptr_ref = GuestOutputImage::Create(
+            vulkan_device_, intermediate_needed_size.first, intermediate_needed_size.second);
+        if (!intermediate_image_ptr_ref) {
+          // Don't display the guest output, and only destroy the remaining intermediate images.
+          guest_output_flow.effect_count = 0;
+          continue;
+        }
+        VkImageView intermediate_framebuffer_attachment = intermediate_image_ptr_ref->GetView();
+        VkFramebufferCreateInfo intermediate_framebuffer_create_info;
+        intermediate_framebuffer_create_info.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
+        intermediate_framebuffer_create_info.pNext = nullptr;
+        intermediate_framebuffer_create_info.flags = 0;
+        intermediate_framebuffer_create_info.renderPass = guest_output_intermediate_render_pass_;
+        intermediate_framebuffer_create_info.attachmentCount = 1;
+        intermediate_framebuffer_create_info.pAttachments = &intermediate_framebuffer_attachment;
+        intermediate_framebuffer_create_info.width = intermediate_needed_size.first;
+        intermediate_framebuffer_create_info.height = intermediate_needed_size.second;
+        intermediate_framebuffer_create_info.layers = 1;
+        if (dfn.vkCreateFramebuffer(device, &intermediate_framebuffer_create_info, nullptr,
+                                    &paint_context_.guest_output_intermediate_framebuffers[i]) !=
+            VK_SUCCESS) {
+          REXUI_ERROR("VulkanPresenter: Failed to create a guest output intermediate framebuffer");
+          // Drop the image too, or the next frame would find it at the needed size and use the
+          // null framebuffer and the descriptor never written for it.
+          intermediate_image_ptr_ref.reset();
+          // Don't display the guest output, and only destroy the remaining intermediate images.
+          guest_output_flow.effect_count = 0;
+          continue;
+        }
+        VkDescriptorImageInfo intermediate_descriptor_image_info;
+        intermediate_descriptor_image_info.sampler = VK_NULL_HANDLE;
+        intermediate_descriptor_image_info.imageView = intermediate_image_ptr_ref->GetView();
+        intermediate_descriptor_image_info.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        VkWriteDescriptorSet intermediate_descriptor_write;
+        intermediate_descriptor_write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        intermediate_descriptor_write.pNext = nullptr;
+        intermediate_descriptor_write.dstSet =
+            paint_context_.guest_output_descriptor_sets
+                [PaintContext::kGuestOutputDescriptorSetIntermediate0Sampled + i];
+        intermediate_descriptor_write.dstBinding = 0;
+        intermediate_descriptor_write.dstArrayElement = 0;
+        intermediate_descriptor_write.descriptorCount = 1;
+        intermediate_descriptor_write.descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+        intermediate_descriptor_write.pImageInfo = &intermediate_descriptor_image_info;
+        intermediate_descriptor_write.pBufferInfo = nullptr;
+        intermediate_descriptor_write.pTexelBufferView = nullptr;
+        dfn.vkUpdateDescriptorSets(device, 1, &intermediate_descriptor_write, 0, nullptr);
+      }
+
+      if (guest_output_flow.effect_count) {
+        // Every intermediate effect must be supported by the implementation.
+        for (size_t i = 0; i + 1 < guest_output_flow.effect_count; ++i) {
+          if (paint_context_
+                  .guest_output_paint_pipelines[static_cast<size_t>(guest_output_flow.effects[i])]
+                  .intermediate_pipeline == VK_NULL_HANDLE) {
+            guest_output_flow.effect_count = 0;
+            break;
+          }
+        }
+      }
+
+      if (guest_output_flow.effect_count) {
+        // The final effect needs a pipeline for the swapchain render pass of the current format.
+        GuestOutputPaintEffect swapchain_effect =
+            guest_output_flow.effects[guest_output_flow.effect_count - 1];
         PaintContext::GuestOutputPaintPipeline& swapchain_effect_pipeline =
             paint_context_.guest_output_paint_pipelines[static_cast<size_t>(swapchain_effect)];
         if (swapchain_effect_pipeline.swapchain_pipeline != VK_NULL_HANDLE &&
@@ -1135,12 +1248,13 @@ Presenter::PaintResult VulkanPresenter::DriverPaintAndPresent(bool execute_ui_dr
                                         swapchain_effect_pipeline.swapchain_pipeline);
         }
         if (swapchain_effect_pipeline.swapchain_pipeline == VK_NULL_HANDLE) {
+          REX_ASSERT(CanGuestOutputPaintEffectBeFinal(swapchain_effect));
           REX_ASSERT(guest_output_paint_fs_[static_cast<size_t>(swapchain_effect)] !=
                      VK_NULL_HANDLE);
           swapchain_effect_pipeline.swapchain_pipeline = CreateGuestOutputPaintPipeline(
               swapchain_effect, paint_context_.swapchain_render_pass);
           if (swapchain_effect_pipeline.swapchain_pipeline == VK_NULL_HANDLE) {
-            guest_output_flow.has_effect = false;
+            guest_output_flow.effect_count = 0;
           } else {
             swapchain_effect_pipeline.swapchain_format =
                 paint_context_.swapchain_render_pass_format;
@@ -1148,10 +1262,14 @@ Presenter::PaintResult VulkanPresenter::DriverPaintAndPresent(bool execute_ui_dr
         }
       }
 
-      if (guest_output_flow.has_effect) {
+      if (guest_output_flow.effect_count) {
         paint_context_.guest_output_image_paint_refs[guest_output_image_paint_ref_index].first =
             current_paint_submission_index;
         paint_context_.guest_output_image_paint_last_submission = current_paint_submission_index;
+        if (guest_output_flow.effect_count > 1) {
+          paint_context_.guest_output_intermediate_image_last_submission =
+              current_paint_submission_index;
+        }
         VkViewport guest_output_viewport;
         guest_output_viewport.x = 0.0f;
         guest_output_viewport.y = 0.0f;
@@ -1160,112 +1278,182 @@ Presenter::PaintResult VulkanPresenter::DriverPaintAndPresent(bool execute_ui_dr
         VkRect2D guest_output_scissor;
         guest_output_scissor.offset.x = 0;
         guest_output_scissor.offset.y = 0;
-        GuestOutputPaintEffect effect = guest_output_flow.effect;
 
-        std::pair<u32, u32> effect_rect_size = guest_output_flow.effect_output_size;
-        if (guest_output_flow.output_x == 0 && guest_output_flow.output_y == 0 &&
-            effect_rect_size.first < paint_context_.swapchain_extent.width &&
-            effect_rect_size.second < paint_context_.swapchain_extent.height) {
-          static std::atomic<bool> logged_swapchain_expand = false;
-          if (!logged_swapchain_expand.exchange(true)) {
-            REXUI_WARN(
-                "VulkanPresenter: expanding final guest output rect from "
-                "{}x{} to swapchain {}x{} to avoid output only in the top left",
-                effect_rect_size.first, effect_rect_size.second,
-                paint_context_.swapchain_extent.width, paint_context_.swapchain_extent.height);
+        for (size_t i = 0; i < guest_output_flow.effect_count; ++i) {
+          bool is_final_effect = i + 1 >= guest_output_flow.effect_count;
+          GuestOutputPaintEffect effect = guest_output_flow.effects[i];
+
+          i32 effect_rect_x, effect_rect_y;
+          std::pair<u32, u32> effect_rect_size = guest_output_flow.effect_output_sizes[i];
+          if (is_final_effect) {
+            // Only a single bilinear pass may be stretched, other final effects are 1:1 with their
+            // input or resample by fixed ratios.
+            if (guest_output_flow.effect_count == 1 &&
+                (guest_output_flow.effects[0] == GuestOutputPaintEffect::kBilinear ||
+                 guest_output_flow.effects[0] == GuestOutputPaintEffect::kBilinearDither) &&
+                guest_output_flow.output_x == 0 &&
+                guest_output_flow.output_y == 0 &&
+                effect_rect_size.first < paint_context_.swapchain_extent.width &&
+                effect_rect_size.second < paint_context_.swapchain_extent.height) {
+              static std::atomic<bool> logged_swapchain_expand = false;
+              if (!logged_swapchain_expand.exchange(true)) {
+                REXUI_WARN(
+                    "VulkanPresenter: expanding final guest output rect from "
+                    "{}x{} to swapchain {}x{} to avoid output only in the top left",
+                    effect_rect_size.first, effect_rect_size.second,
+                    paint_context_.swapchain_extent.width, paint_context_.swapchain_extent.height);
+              }
+              effect_rect_size = std::make_pair(paint_context_.swapchain_extent.width,
+                                                paint_context_.swapchain_extent.height);
+              guest_output_flow.effect_output_sizes[i] = effect_rect_size;
+              guest_output_flow.letterbox_clear_rectangle_count = 0;
+            }
+            effect_rect_x = guest_output_flow.output_x;
+            effect_rect_y = guest_output_flow.output_y;
+            dfn.vkCmdBeginRenderPass(draw_command_buffer, &swapchain_render_pass_begin_info,
+                                     VK_SUBPASS_CONTENTS_INLINE);
+            swapchain_image_pass_begun = true;
+            guest_output_viewport.width = static_cast<f32>(paint_context_.swapchain_extent.width);
+            guest_output_viewport.height =
+                static_cast<f32>(paint_context_.swapchain_extent.height);
+            guest_output_scissor.extent.width = paint_context_.swapchain_extent.width;
+            guest_output_scissor.extent.height = paint_context_.swapchain_extent.height;
+          } else {
+            effect_rect_x = 0;
+            effect_rect_y = 0;
+            VkRenderPassBeginInfo intermediate_render_pass_begin_info;
+            intermediate_render_pass_begin_info.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
+            intermediate_render_pass_begin_info.pNext = nullptr;
+            intermediate_render_pass_begin_info.renderPass = guest_output_intermediate_render_pass_;
+            intermediate_render_pass_begin_info.framebuffer =
+                paint_context_.guest_output_intermediate_framebuffers[i];
+            intermediate_render_pass_begin_info.renderArea.offset.x = 0;
+            intermediate_render_pass_begin_info.renderArea.offset.y = 0;
+            intermediate_render_pass_begin_info.renderArea.extent.width = effect_rect_size.first;
+            intermediate_render_pass_begin_info.renderArea.extent.height = effect_rect_size.second;
+            intermediate_render_pass_begin_info.clearValueCount = 0;
+            intermediate_render_pass_begin_info.pClearValues = nullptr;
+            dfn.vkCmdBeginRenderPass(draw_command_buffer, &intermediate_render_pass_begin_info,
+                                     VK_SUBPASS_CONTENTS_INLINE);
+            guest_output_viewport.width = static_cast<f32>(effect_rect_size.first);
+            guest_output_viewport.height = static_cast<f32>(effect_rect_size.second);
+            guest_output_scissor.extent.width = effect_rect_size.first;
+            guest_output_scissor.extent.height = effect_rect_size.second;
           }
-          effect_rect_size = std::make_pair(paint_context_.swapchain_extent.width,
-                                            paint_context_.swapchain_extent.height);
-          guest_output_flow.effect_output_size = effect_rect_size;
-          guest_output_flow.output_x = 0;
-          guest_output_flow.output_y = 0;
-          guest_output_flow.letterbox_clear_rectangle_count = 0;
-        }
-        i32 effect_rect_x = guest_output_flow.output_x;
-        i32 effect_rect_y = guest_output_flow.output_y;
-        dfn.vkCmdBeginRenderPass(draw_command_buffer, &swapchain_render_pass_begin_info,
-                                 VK_SUBPASS_CONTENTS_INLINE);
-        swapchain_image_pass_begun = true;
-        guest_output_viewport.width = static_cast<f32>(paint_context_.swapchain_extent.width);
-        guest_output_viewport.height = static_cast<f32>(paint_context_.swapchain_extent.height);
-        guest_output_scissor.extent.width = paint_context_.swapchain_extent.width;
-        guest_output_scissor.extent.height = paint_context_.swapchain_extent.height;
-        dfn.vkCmdSetViewport(draw_command_buffer, 0, 1, &guest_output_viewport);
-        dfn.vkCmdSetScissor(draw_command_buffer, 0, 1, &guest_output_scissor);
+          dfn.vkCmdSetViewport(draw_command_buffer, 0, 1, &guest_output_viewport);
+          dfn.vkCmdSetScissor(draw_command_buffer, 0, 1, &guest_output_scissor);
 
-        const PaintContext::GuestOutputPaintPipeline& effect_pipeline =
-            paint_context_.guest_output_paint_pipelines[static_cast<size_t>(effect)];
-        VkPipeline effect_vulkan_pipeline = effect_pipeline.swapchain_pipeline;
-        REX_ASSERT(effect_vulkan_pipeline != VK_NULL_HANDLE);
-        dfn.vkCmdBindPipeline(draw_command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                              effect_vulkan_pipeline);
+          const PaintContext::GuestOutputPaintPipeline& effect_pipeline =
+              paint_context_.guest_output_paint_pipelines[static_cast<size_t>(effect)];
+          VkPipeline effect_vulkan_pipeline = is_final_effect
+                                                  ? effect_pipeline.swapchain_pipeline
+                                                  : effect_pipeline.intermediate_pipeline;
+          REX_ASSERT(effect_vulkan_pipeline != VK_NULL_HANDLE);
+          dfn.vkCmdBindPipeline(draw_command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                                effect_vulkan_pipeline);
 
-        GuestOutputPaintPipelineLayoutIndex guest_output_paint_pipeline_layout_index =
-            GetGuestOutputPaintPipelineLayoutIndex(effect);
-        VkPipelineLayout guest_output_paint_pipeline_layout =
-            guest_output_paint_pipeline_layouts_[guest_output_paint_pipeline_layout_index];
+          GuestOutputPaintPipelineLayoutIndex guest_output_paint_pipeline_layout_index =
+              GetGuestOutputPaintPipelineLayoutIndex(effect);
+          VkPipelineLayout guest_output_paint_pipeline_layout =
+              guest_output_paint_pipeline_layouts_[guest_output_paint_pipeline_layout_index];
 
-        PaintContext::GuestOutputDescriptorSet effect_src_descriptor_set =
-            static_cast<PaintContext::GuestOutputDescriptorSet>(
-                PaintContext::kGuestOutputDescriptorSetGuestOutput0Sampled +
-                guest_output_image_paint_ref_index);
-        dfn.vkCmdBindDescriptorSets(
-            draw_command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
-            guest_output_paint_pipeline_layout, 0, 1,
-            &paint_context_.guest_output_descriptor_sets[effect_src_descriptor_set], 0, nullptr);
+          PaintContext::GuestOutputDescriptorSet effect_src_descriptor_set =
+              i ? static_cast<PaintContext::GuestOutputDescriptorSet>(
+                      PaintContext::kGuestOutputDescriptorSetIntermediate0Sampled + (i - 1))
+                : static_cast<PaintContext::GuestOutputDescriptorSet>(
+                      PaintContext::kGuestOutputDescriptorSetGuestOutput0Sampled +
+                      guest_output_image_paint_ref_index);
+          dfn.vkCmdBindDescriptorSets(
+              draw_command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
+              guest_output_paint_pipeline_layout, 0, 1,
+              &paint_context_.guest_output_descriptor_sets[effect_src_descriptor_set], 0, nullptr);
 
-        GuestOutputPaintRectangleConstants effect_rect_constants;
-        f32 effect_x_to_ndc = 2.0f / guest_output_viewport.width;
-        f32 effect_y_to_ndc = 2.0f / guest_output_viewport.height;
-        effect_rect_constants.x = -1.0f + static_cast<f32>(effect_rect_x) * effect_x_to_ndc;
-        effect_rect_constants.y = -1.0f + static_cast<f32>(effect_rect_y) * effect_y_to_ndc;
-        effect_rect_constants.width = static_cast<f32>(effect_rect_size.first) * effect_x_to_ndc;
-        effect_rect_constants.height = static_cast<f32>(effect_rect_size.second) * effect_y_to_ndc;
-        dfn.vkCmdPushConstants(draw_command_buffer, guest_output_paint_pipeline_layout,
-                               VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(effect_rect_constants),
-                               &effect_rect_constants);
-
-        u32 effect_constants_size = 0;
-        union {
-          BilinearConstants bilinear;
-        } effect_constants;
-        switch (guest_output_paint_pipeline_layout_index) {
-          case kGuestOutputPaintPipelineLayoutIndexBilinear: {
-            effect_constants_size = sizeof(effect_constants.bilinear);
-            effect_constants.bilinear.Initialize(guest_output_flow);
-          } break;
-          default:
-            break;
-        }
-        if (effect_constants_size) {
+          GuestOutputPaintRectangleConstants effect_rect_constants;
+          f32 effect_x_to_ndc = 2.0f / guest_output_viewport.width;
+          f32 effect_y_to_ndc = 2.0f / guest_output_viewport.height;
+          effect_rect_constants.x = -1.0f + static_cast<f32>(effect_rect_x) * effect_x_to_ndc;
+          effect_rect_constants.y = -1.0f + static_cast<f32>(effect_rect_y) * effect_y_to_ndc;
+          effect_rect_constants.width = static_cast<f32>(effect_rect_size.first) * effect_x_to_ndc;
+          effect_rect_constants.height =
+              static_cast<f32>(effect_rect_size.second) * effect_y_to_ndc;
           dfn.vkCmdPushConstants(draw_command_buffer, guest_output_paint_pipeline_layout,
-                                 VK_SHADER_STAGE_FRAGMENT_BIT, sizeof(effect_rect_constants),
-                                 effect_constants_size, &effect_constants);
-        }
+                                 VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(effect_rect_constants),
+                                 &effect_rect_constants);
 
-        dfn.vkCmdDraw(draw_command_buffer, 4, 1, 0, 0);
-
-        if (swapchain_image_clear_needed && guest_output_flow.letterbox_clear_rectangle_count) {
-          VkClearRect letterbox_clear_vulkan_rectangles[GuestOutputPaintFlow::kMaxClearRectangles];
-          for (size_t i = 0; i < guest_output_flow.letterbox_clear_rectangle_count; ++i) {
-            VkClearRect& letterbox_clear_vulkan_rectangle = letterbox_clear_vulkan_rectangles[i];
-            const GuestOutputPaintFlow::ClearRectangle& letterbox_clear_rectangle =
-                guest_output_flow.letterbox_clear_rectangles[i];
-            letterbox_clear_vulkan_rectangle.rect.offset.x =
-                static_cast<i32>(letterbox_clear_rectangle.x);
-            letterbox_clear_vulkan_rectangle.rect.offset.y =
-                static_cast<i32>(letterbox_clear_rectangle.y);
-            letterbox_clear_vulkan_rectangle.rect.extent.width = letterbox_clear_rectangle.width;
-            letterbox_clear_vulkan_rectangle.rect.extent.height = letterbox_clear_rectangle.height;
-            letterbox_clear_vulkan_rectangle.baseArrayLayer = 0;
-            letterbox_clear_vulkan_rectangle.layerCount = 1;
+          u32 effect_constants_size = 0;
+          union {
+            BilinearConstants bilinear;
+            CasSharpenConstants cas_sharpen;
+            CasResampleConstants cas_resample;
+            FsrEasuConstants fsr_easu;
+            FsrRcasConstants fsr_rcas;
+          } effect_constants;
+          switch (guest_output_paint_pipeline_layout_index) {
+            case kGuestOutputPaintPipelineLayoutIndexBilinear:
+              effect_constants_size = sizeof(effect_constants.bilinear);
+              effect_constants.bilinear.Initialize(guest_output_flow, i);
+              break;
+            case kGuestOutputPaintPipelineLayoutIndexCasSharpen:
+              effect_constants_size = sizeof(effect_constants.cas_sharpen);
+              effect_constants.cas_sharpen.Initialize(guest_output_flow, i,
+                                                      guest_output_paint_config);
+              break;
+            case kGuestOutputPaintPipelineLayoutIndexCasResample:
+              effect_constants_size = sizeof(effect_constants.cas_resample);
+              effect_constants.cas_resample.Initialize(guest_output_flow, i,
+                                                       guest_output_paint_config);
+              break;
+            case kGuestOutputPaintPipelineLayoutIndexFsrEasu:
+              effect_constants_size = sizeof(effect_constants.fsr_easu);
+              effect_constants.fsr_easu.Initialize(guest_output_flow, i);
+              break;
+            case kGuestOutputPaintPipelineLayoutIndexFsrRcas:
+              effect_constants_size = sizeof(effect_constants.fsr_rcas);
+              effect_constants.fsr_rcas.Initialize(guest_output_flow, i,
+                                                   guest_output_paint_config);
+              break;
+            default:
+              break;
           }
-          dfn.vkCmdClearAttachments(
-              draw_command_buffer, 1, &swapchain_image_clear_attachment,
-              static_cast<u32>(guest_output_flow.letterbox_clear_rectangle_count),
-              letterbox_clear_vulkan_rectangles);
+          if (effect_constants_size) {
+            dfn.vkCmdPushConstants(draw_command_buffer, guest_output_paint_pipeline_layout,
+                                   VK_SHADER_STAGE_FRAGMENT_BIT, sizeof(effect_rect_constants),
+                                   effect_constants_size, &effect_constants);
+          }
+
+          dfn.vkCmdDraw(draw_command_buffer, 4, 1, 0, 0);
+
+          if (is_final_effect) {
+            if (swapchain_image_clear_needed && guest_output_flow.letterbox_clear_rectangle_count) {
+              VkClearRect
+              letterbox_clear_vulkan_rectangles[GuestOutputPaintFlow::kMaxClearRectangles];
+              for (size_t j = 0; j < guest_output_flow.letterbox_clear_rectangle_count; ++j) {
+                VkClearRect& letterbox_clear_vulkan_rectangle =
+                    letterbox_clear_vulkan_rectangles[j];
+                const GuestOutputPaintFlow::ClearRectangle& letterbox_clear_rectangle =
+                    guest_output_flow.letterbox_clear_rectangles[j];
+                letterbox_clear_vulkan_rectangle.rect.offset.x =
+                    static_cast<i32>(letterbox_clear_rectangle.x);
+                letterbox_clear_vulkan_rectangle.rect.offset.y =
+                    static_cast<i32>(letterbox_clear_rectangle.y);
+                letterbox_clear_vulkan_rectangle.rect.extent.width =
+                    letterbox_clear_rectangle.width;
+                letterbox_clear_vulkan_rectangle.rect.extent.height =
+                    letterbox_clear_rectangle.height;
+                letterbox_clear_vulkan_rectangle.baseArrayLayer = 0;
+                letterbox_clear_vulkan_rectangle.layerCount = 1;
+              }
+              dfn.vkCmdClearAttachments(
+                  draw_command_buffer, 1, &swapchain_image_clear_attachment,
+                  static_cast<u32>(guest_output_flow.letterbox_clear_rectangle_count),
+                  letterbox_clear_vulkan_rectangles);
+            }
+            swapchain_image_clear_needed = false;
+          } else {
+            // The swapchain pass stays open for the UI, intermediate passes end here.
+            dfn.vkCmdEndRenderPass(draw_command_buffer);
+          }
         }
-        swapchain_image_clear_needed = false;
       }
     }
   }
@@ -1474,6 +1662,18 @@ bool VulkanPresenter::InitializeSurfaceIndependent() {
       case kGuestOutputPaintPipelineLayoutIndexBilinear:
         guest_output_paint_push_constant_range.size = sizeof(BilinearConstants);
         break;
+      case kGuestOutputPaintPipelineLayoutIndexCasSharpen:
+        guest_output_paint_push_constant_range.size = sizeof(CasSharpenConstants);
+        break;
+      case kGuestOutputPaintPipelineLayoutIndexCasResample:
+        guest_output_paint_push_constant_range.size = sizeof(CasResampleConstants);
+        break;
+      case kGuestOutputPaintPipelineLayoutIndexFsrEasu:
+        guest_output_paint_push_constant_range.size = sizeof(FsrEasuConstants);
+        break;
+      case kGuestOutputPaintPipelineLayoutIndexFsrRcas:
+        guest_output_paint_push_constant_range.size = sizeof(FsrRcasConstants);
+        break;
       default:
         REX_UNHANDLED_CASE(static_cast<GuestOutputPaintPipelineLayoutIndex>(i));
         continue;
@@ -1513,6 +1713,34 @@ bool VulkanPresenter::InitializeSurfaceIndependent() {
         shader_module_create_info.codeSize = sizeof(shaders::kGuestOutputBilinearDitherPS);
         shader_module_create_info.pCode = shaders::kGuestOutputBilinearDitherPS;
         break;
+      case GuestOutputPaintEffect::kCasSharpen:
+        shader_module_create_info.codeSize = sizeof(shaders::kGuestOutputFfxCasSharpenPS);
+        shader_module_create_info.pCode = shaders::kGuestOutputFfxCasSharpenPS;
+        break;
+      case GuestOutputPaintEffect::kCasSharpenDither:
+        shader_module_create_info.codeSize = sizeof(shaders::kGuestOutputFfxCasSharpenDitherPS);
+        shader_module_create_info.pCode = shaders::kGuestOutputFfxCasSharpenDitherPS;
+        break;
+      case GuestOutputPaintEffect::kCasResample:
+        shader_module_create_info.codeSize = sizeof(shaders::kGuestOutputFfxCasResamplePS);
+        shader_module_create_info.pCode = shaders::kGuestOutputFfxCasResamplePS;
+        break;
+      case GuestOutputPaintEffect::kCasResampleDither:
+        shader_module_create_info.codeSize = sizeof(shaders::kGuestOutputFfxCasResampleDitherPS);
+        shader_module_create_info.pCode = shaders::kGuestOutputFfxCasResampleDitherPS;
+        break;
+      case GuestOutputPaintEffect::kFsrEasu:
+        shader_module_create_info.codeSize = sizeof(shaders::kGuestOutputFfxFsrEasuPS);
+        shader_module_create_info.pCode = shaders::kGuestOutputFfxFsrEasuPS;
+        break;
+      case GuestOutputPaintEffect::kFsrRcas:
+        shader_module_create_info.codeSize = sizeof(shaders::kGuestOutputFfxFsrRcasPS);
+        shader_module_create_info.pCode = shaders::kGuestOutputFfxFsrRcasPS;
+        break;
+      case GuestOutputPaintEffect::kFsrRcasDither:
+        shader_module_create_info.codeSize = sizeof(shaders::kGuestOutputFfxFsrRcasDitherPS);
+        shader_module_create_info.pCode = shaders::kGuestOutputFfxFsrRcasDitherPS;
+        break;
       default:
         continue;
     }
@@ -1525,11 +1753,79 @@ bool VulkanPresenter::InitializeSurfaceIndependent() {
     }
   }
 
+  VkAttachmentDescription intermediate_render_pass_attachment;
+  intermediate_render_pass_attachment.flags = 0;
+  intermediate_render_pass_attachment.format = kGuestOutputFormat;
+  intermediate_render_pass_attachment.samples = VK_SAMPLE_COUNT_1_BIT;
+  intermediate_render_pass_attachment.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+  intermediate_render_pass_attachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+  intermediate_render_pass_attachment.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+  intermediate_render_pass_attachment.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+  intermediate_render_pass_attachment.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+  intermediate_render_pass_attachment.finalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+  VkAttachmentReference intermediate_render_pass_color_attachment;
+  intermediate_render_pass_color_attachment.attachment = 0;
+  intermediate_render_pass_color_attachment.layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+  VkSubpassDescription intermediate_render_pass_subpass = {};
+  intermediate_render_pass_subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+  intermediate_render_pass_subpass.colorAttachmentCount = 1;
+  intermediate_render_pass_subpass.pColorAttachments = &intermediate_render_pass_color_attachment;
+  VkSubpassDependency intermediate_render_pass_dependencies[2];
+  intermediate_render_pass_dependencies[0].srcSubpass = VK_SUBPASS_EXTERNAL;
+  intermediate_render_pass_dependencies[0].dstSubpass = 0;
+  intermediate_render_pass_dependencies[0].srcStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+  intermediate_render_pass_dependencies[0].dstStageMask =
+      VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+  intermediate_render_pass_dependencies[0].srcAccessMask = VK_ACCESS_SHADER_READ_BIT;
+  intermediate_render_pass_dependencies[0].dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+  intermediate_render_pass_dependencies[0].dependencyFlags = 0;
+  intermediate_render_pass_dependencies[1].srcSubpass = 0;
+  intermediate_render_pass_dependencies[1].dstSubpass = VK_SUBPASS_EXTERNAL;
+  intermediate_render_pass_dependencies[1].srcStageMask =
+      VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+  intermediate_render_pass_dependencies[1].dstStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+  intermediate_render_pass_dependencies[1].srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+  intermediate_render_pass_dependencies[1].dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+  intermediate_render_pass_dependencies[1].dependencyFlags = 0;
+  VkRenderPassCreateInfo intermediate_render_pass_create_info;
+  intermediate_render_pass_create_info.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
+  intermediate_render_pass_create_info.pNext = nullptr;
+  intermediate_render_pass_create_info.flags = 0;
+  intermediate_render_pass_create_info.attachmentCount = 1;
+  intermediate_render_pass_create_info.pAttachments = &intermediate_render_pass_attachment;
+  intermediate_render_pass_create_info.subpassCount = 1;
+  intermediate_render_pass_create_info.pSubpasses = &intermediate_render_pass_subpass;
+  intermediate_render_pass_create_info.dependencyCount =
+      static_cast<u32>(rex::CountOf(intermediate_render_pass_dependencies));
+  intermediate_render_pass_create_info.pDependencies = intermediate_render_pass_dependencies;
+  if (dfn.vkCreateRenderPass(device, &intermediate_render_pass_create_info, nullptr,
+                             &guest_output_intermediate_render_pass_) != VK_SUCCESS) {
+    REXUI_FAIL(false,
+               "VulkanPresenter: Failed to create the guest output intermediate image "
+               "render pass");
+  }
+
   for (auto& submission : paint_context_.submissions) {
     submission = PaintContext::Submission::Create(vulkan_device_);
     if (!submission) {
       return false;
     }
+  }
+
+  // Pipelines drawing to intermediate images don't depend on the swapchain format, unlike the
+  // ones drawing to the swapchain, so they are created up front.
+  for (size_t i = 0; i < static_cast<size_t>(GuestOutputPaintEffect::kCount); ++i) {
+    if (!CanGuestOutputPaintEffectBeIntermediate(static_cast<GuestOutputPaintEffect>(i)) ||
+        guest_output_paint_fs_[i] == VK_NULL_HANDLE) {
+      continue;
+    }
+    VkPipeline guest_output_paint_intermediate_pipeline = CreateGuestOutputPaintPipeline(
+        static_cast<GuestOutputPaintEffect>(i), guest_output_intermediate_render_pass_);
+    if (guest_output_paint_intermediate_pipeline == VK_NULL_HANDLE) {
+      return false;
+    }
+    paint_context_.guest_output_paint_pipelines[i].intermediate_pipeline =
+        guest_output_paint_intermediate_pipeline;
   }
 
   VkDescriptorPoolSize guest_output_paint_descriptor_pool_sizes[2];
