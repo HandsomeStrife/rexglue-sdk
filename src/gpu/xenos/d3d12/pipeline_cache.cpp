@@ -778,7 +778,8 @@ DXBCShaderTranslator::Modification PipelineCache::GetCurrentVertexShaderModifica
 
 DXBCShaderTranslator::Modification PipelineCache::GetCurrentPixelShaderModification(
     const Shader& shader, u32 interpolator_mask, u32 param_gen_pos,
-    xenos::reg::RB_DEPTHCONTROL normalized_depth_control) const {
+    xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
+    bool apply_polygon_offset_in_shader) const {
   REX_ASSERT(shader.GetType() == xenos::ShaderType::kPixel);
   REX_ASSERT(shader.IsUcodeAnalyzed());
   const auto& regs = register_file_;
@@ -812,11 +813,20 @@ DXBCShaderTranslator::Modification PipelineCache::GetCurrentPixelShaderModificat
         normalized_depth_control.z_enable &&
         regs.Get<xenos::reg::RB_DEPTH_INFO>().depth_format ==
             xenos::DepthRenderTargetFormat::kD24FS8) {
-      modification.pixel.depth_stencil_mode = render_target_cache_.IsDepthFloat24Rounded()
-                                                  ? DepthStencilMode::kFloat24Rounding
-                                                  : DepthStencilMode::kFloat24Truncating;
+      if (apply_polygon_offset_in_shader) {
+        modification.pixel.depth_stencil_mode =
+            render_target_cache_.IsDepthFloat24Rounded()
+                ? DepthStencilMode::kFloat24RoundingPolygonOffset
+                : DepthStencilMode::kFloat24TruncatingPolygonOffset;
+      } else {
+        modification.pixel.depth_stencil_mode = render_target_cache_.IsDepthFloat24Rounded()
+                                                    ? DepthStencilMode::kFloat24Rounding
+                                                    : DepthStencilMode::kFloat24Truncating;
+      }
     } else {
-      if (shader.IsImplicitEarlyZWriteAllowed() &&
+      if (apply_polygon_offset_in_shader) {
+        modification.pixel.depth_stencil_mode = DepthStencilMode::kPolygonOffset;
+      } else if (shader.IsImplicitEarlyZWriteAllowed() &&
           (!shader.IsColorTargetWritten(0) ||
            !draw_state::IsCoverageAlphaDependent(regs.Get<xenos::reg::RB_COLORCONTROL>()))) {
         modification.pixel.depth_stencil_mode = DepthStencilMode::kEarlyHint;
@@ -1304,8 +1314,22 @@ bool PipelineCache::GetCurrentStateDescription(
     cull_front = false;
     cull_back = false;
   }
-  // With ROV the depth bias is applied in the pixel shader, as MSAA needs per sample depth.
-  if (!edram_rov_used) {
+  // With ROV the depth bias is applied in the pixel shader, as MSAA needs per sample depth. The
+  // host render target shader polygon offset replaces the fixed function bias, which must then be
+  // zero or the offset would apply twice. The pixel shader modification is the single source of
+  // truth for this, so stored pipeline descriptions stay consistent with their shaders.
+  bool depth_bias_in_pixel_shader = false;
+  if (!edram_rov_used && pixel_shader) {
+    using DepthStencilMode = DXBCShaderTranslator::Modification::DepthStencilMode;
+    DepthStencilMode depth_stencil_mode =
+        DXBCShaderTranslator::Modification(pixel_shader->GetModification())
+            .pixel.depth_stencil_mode;
+    depth_bias_in_pixel_shader =
+        depth_stencil_mode == DepthStencilMode::kPolygonOffset ||
+        depth_stencil_mode == DepthStencilMode::kFloat24TruncatingPolygonOffset ||
+        depth_stencil_mode == DepthStencilMode::kFloat24RoundingPolygonOffset;
+  }
+  if (!edram_rov_used && !depth_bias_in_pixel_shader) {
     f32 polygon_offset, polygon_offset_scale;
     draw_state::GetPreferredFacePolygonOffset(regs, primitive_polygonal, polygon_offset_scale,
                                               polygon_offset);

@@ -93,6 +93,12 @@ class XenosSettings : public SettingOwner {
   REX_SETTING(bool, depth_float24_round, false, "Round float24 depth values");
   REX_SETTING(bool, depth_float24_convert_in_pixel_shader, false,
               "Convert float24 depth in pixel shader");
+  REX_SETTING(bool, depth_bias_shader_offset, true,
+              "Host render targets: apply the polygon offset of decal-style draws (LEQUAL/GEQUAL, "
+              "color writes, no stencil) in the pixel shader instead of fixed-function depth bias, "
+              "which cannot reproduce tiny guest biases and causes Z-fighting. Small cost: those "
+              "draws lose early Z. Ignored with ROV",
+              kRequiresRestart);
   REX_SETTING(bool, depth_transfer_not_equal_test, true,
               "Use the not equal test for depth transfer");
   REX_SETTING(bool, gamma_render_target_as_unorm16, true,

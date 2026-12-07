@@ -905,6 +905,34 @@ void DXBCShaderTranslator::CompletePixelShaderWriteToRTVs() {
 
 void DXBCShaderTranslator::CompletePixelShaderDSVDepthTo24Bit() {
   bool shader_writes_depth = GetCurrentShader().IsDepthWritten();
+  bool apply_polygon_offset = IsDSVApplyingPolygonOffset() && !shader_writes_depth;
+  // depth_dest = unbiased_depth + max(|ddx z|, |ddy z|) * scale + offset, for the facing side.
+  // The scale and offset are in host depth units, set up in UpdateSystemConstantValues.
+  auto write_polygon_offset_depth = [&](dxbc::Dest depth_dest, u32 temp,
+                                        dxbc::Src unbiased_depth) {
+    dxbc::Dest temp_x_dest(dxbc::Dest::R(temp, 0b0001));
+    dxbc::Src temp_x_src(dxbc::Src::R(temp, dxbc::Src::kXXXX));
+    REX_ASSERT(system_temp_depth_stencil_ != UINT32_MAX);
+    a_.OpMax(temp_x_dest, dxbc::Src::R(system_temp_depth_stencil_, dxbc::Src::kXXXX).Abs(),
+             dxbc::Src::R(system_temp_depth_stencil_, dxbc::Src::kYYYY).Abs());
+    in_front_face_used_ = true;
+    a_.OpIf(true, dxbc::Src::V1D(in_reg_ps_front_face_sample_index_, dxbc::Src::kXXXX));
+    a_.OpMAd(
+        temp_x_dest, temp_x_src,
+        LoadSystemConstant(SystemConstants::Index::kEDRAMPolyOffsetFront,
+                           offsetof(SystemConstants, edram_poly_offset_front), dxbc::Src::kXXXX),
+        LoadSystemConstant(SystemConstants::Index::kEDRAMPolyOffsetFront,
+                           offsetof(SystemConstants, edram_poly_offset_front), dxbc::Src::kYYYY));
+    a_.OpElse();
+    a_.OpMAd(
+        temp_x_dest, temp_x_src,
+        LoadSystemConstant(SystemConstants::Index::kEDRAMPolyOffsetBack,
+                           offsetof(SystemConstants, edram_poly_offset_back), dxbc::Src::kXXXX),
+        LoadSystemConstant(SystemConstants::Index::kEDRAMPolyOffsetBack,
+                           offsetof(SystemConstants, edram_poly_offset_back), dxbc::Src::kYYYY));
+    a_.OpEndIf();
+    a_.OpAdd(depth_dest, temp_x_src, unbiased_depth);
+  };
 
   if (!IsDSVWritingFloat24Depth()) {
     if (shader_writes_depth) {
@@ -916,6 +944,12 @@ void DXBCShaderTranslator::CompletePixelShaderDSVDepthTo24Bit() {
                dxbc::Src::R(system_temp_depth_stencil_, dxbc::Src::kXXXX), dxbc::Src::LF(0.5f));
       a_.OpEndIf();
       a_.OpMov(dxbc::Dest::ODepth(), dxbc::Src::R(system_temp_depth_stencil_, dxbc::Src::kXXXX));
+    } else if (apply_polygon_offset) {
+      u32 temp = PushSystemTemp();
+      in_position_used_ |= 0b0100;
+      write_polygon_offset_depth(dxbc::Dest::ODepth(), temp,
+                                 dxbc::Src::V1D(in_reg_ps_position_, dxbc::Src::kZZZZ));
+      PopSystemTemp();
     }
     return;
   }
@@ -927,8 +961,16 @@ void DXBCShaderTranslator::CompletePixelShaderDSVDepthTo24Bit() {
     // Remap the sample depth from host 0...0.5 back to 0...1 and saturate it for the conversion.
     temp = PushSystemTemp();
     in_position_used_ |= 0b0100;
-    a_.OpMul(dxbc::Dest::R(temp, 0b0001), dxbc::Src::V1D(in_reg_ps_position_, dxbc::Src::kZZZZ),
-             dxbc::Src::LF(2.0f), true);
+    dxbc::Src in_position_z(dxbc::Src::V1D(in_reg_ps_position_, dxbc::Src::kZZZZ));
+    if (apply_polygon_offset) {
+      // Bias the host depth first, then convert as usual. The float24 0...0.5 remap of the offset
+      // was applied when uploading the constants.
+      write_polygon_offset_depth(dxbc::Dest::R(temp, 0b0001), temp, in_position_z);
+      a_.OpMul(dxbc::Dest::R(temp, 0b0001), dxbc::Src::R(temp, dxbc::Src::kXXXX),
+               dxbc::Src::LF(2.0f), true);
+    } else {
+      a_.OpMul(dxbc::Dest::R(temp, 0b0001), in_position_z, dxbc::Src::LF(2.0f), true);
+    }
   }
 
   dxbc::Dest temp_x_dest(dxbc::Dest::R(temp, 0b0001));
@@ -936,10 +978,11 @@ void DXBCShaderTranslator::CompletePixelShaderDSVDepthTo24Bit() {
   dxbc::Dest temp_y_dest(dxbc::Dest::R(temp, 0b0010));
   dxbc::Src temp_y_src(dxbc::Src::R(temp, dxbc::Src::kYYYY));
 
-  if (GetDXBCShaderModification().pixel.depth_stencil_mode ==
-      Modification::DepthStencilMode::kFloat24Truncating) {
+  if (IsDSVFloat24Truncating()) {
     // 20e4 loses 3 mantissa bits at exponent -14 or above, up to 23 at -34, anything lower is 0.
-    dxbc::Dest truncate_dest(shader_writes_depth ? dxbc::Dest::ODepth() : dxbc::Dest::ODepthLE());
+    dxbc::Dest truncate_dest((shader_writes_depth || apply_polygon_offset)
+                                 ? dxbc::Dest::ODepth()
+                                 : dxbc::Dest::ODepthLE());
     a_.OpUGE(temp_y_dest, temp_x_src, dxbc::Src::LU(0x2E800000));
     a_.OpIf(true, temp_y_src);
     {

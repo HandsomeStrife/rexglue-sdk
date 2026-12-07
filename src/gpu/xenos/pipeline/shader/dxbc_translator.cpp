@@ -475,6 +475,14 @@ void DXBCShaderTranslator::StartPixelShader() {
         a_.OpDerivRTYCoarse(dxbc::Dest::R(system_temp_depth_stencil_, 0b0010), in_position_z);
       }
     }
+  } else if (IsDSVApplyingPolygonOffset() && !GetCurrentShader().IsDepthWritten()) {
+    // The shader polygon offset uses the original triangle depth slope, so take it before guest
+    // control flow or kill changes which pixels of the quad are still active.
+    REX_ASSERT(system_temp_depth_stencil_ != UINT32_MAX);
+    dxbc::Src in_position_z(dxbc::Src::V1D(in_reg_ps_position_, dxbc::Src::kZZZZ));
+    in_position_used_ |= 0b0100;
+    a_.OpDerivRTXCoarse(dxbc::Dest::R(system_temp_depth_stencil_, 0b0001), in_position_z);
+    a_.OpDerivRTYCoarse(dxbc::Dest::R(system_temp_depth_stencil_, 0b0010), in_position_z);
   }
 
   if (is_depth_only_pixel_shader_) {
@@ -641,6 +649,9 @@ void DXBCShaderTranslator::StartTranslation() {
       u32 depth_stencil_temp_zero_mask;
       if (GetCurrentShader().IsDepthWritten()) {
         depth_stencil_temp_zero_mask = 0b0001;
+      } else if (IsDSVApplyingPolygonOffset()) {
+        // XY receive the raster depth derivatives in StartPixelShader.
+        depth_stencil_temp_zero_mask = 0b0000;
       } else {
         REX_ASSERT(edram_rov_used_);
         if (IsROVDepthStencilEarly()) {
@@ -2553,7 +2564,8 @@ void DXBCShaderTranslator::WriteOutputSignature() {
       }
 
       size_t depth_position = SIZE_MAX;
-      if (GetCurrentShader().IsDepthWritten() || IsDSVWritingFloat24Depth()) {
+      if (GetCurrentShader().IsDepthWritten() || IsDSVWritingFloat24Depth() ||
+          IsDSVApplyingPolygonOffset()) {
         depth_position = shader_object_.size();
         shader_object_.resize(shader_object_.size() + kParameterDwords);
         ++parameter_count;
@@ -2591,7 +2603,8 @@ void DXBCShaderTranslator::WriteOutputSignature() {
           depth.semantic_name_ptr = semantic_offset;
         }
         const char* depth_semantic_name;
-        if (!GetCurrentShader().IsDepthWritten() &&
+        // A biased depth may be bigger than the raster depth, so it needs SV_Depth.
+        if (!GetCurrentShader().IsDepthWritten() && !IsDSVApplyingPolygonOffset() &&
             shader_modification.pixel.depth_stencil_mode ==
                 Modification::DepthStencilMode::kFloat24Truncating) {
           depth_semantic_name = "SV_DepthLessEqual";
@@ -2879,9 +2892,10 @@ void DXBCShaderTranslator::WriteShaderCode() {
       if ((color_targets_written & 0b1) && !global_flag_force_early_depth_stencil) {
         ao_.OpDclOutput(dxbc::Dest::OMask());
       }
-      if (is_writing_float24_depth || shader_writes_depth) {
-        if (!shader_writes_depth && GetDXBCShaderModification().pixel.depth_stencil_mode ==
-                                        Modification::DepthStencilMode::kFloat24Truncating) {
+      if (is_writing_float24_depth || shader_writes_depth || IsDSVApplyingPolygonOffset()) {
+        if (!shader_writes_depth && !IsDSVApplyingPolygonOffset() &&
+            GetDXBCShaderModification().pixel.depth_stencil_mode ==
+                Modification::DepthStencilMode::kFloat24Truncating) {
           ao_.OpDclOutput(dxbc::Dest::ODepthLE());
         } else {
           ao_.OpDclOutput(dxbc::Dest::ODepth());

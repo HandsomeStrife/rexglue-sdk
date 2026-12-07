@@ -92,6 +92,17 @@ class DXBCShaderTranslator : public ShaderTranslator {
        * rounding up gives a bigger value.
        */
       kFloat24Rounding,
+      /**
+       * Host render target decal draws with a polygon offset too small for fixed function depth
+       * bias: the pixel shader writes the biased depth as SV_Depth, and the pipeline zeroes the
+       * fixed function bias. Selected by GetHostDepthPolygonOffsetIfNeeded and the
+       * depth_bias_shader_offset setting.
+       */
+      kPolygonOffset,
+      /** kFloat24Truncating with the polygon offset applied before the conversion. */
+      kFloat24TruncatingPolygonOffset,
+      /** kFloat24Rounding with the polygon offset applied before the conversion. */
+      kFloat24RoundingPolygonOffset,
     };
 
     u64 value;
@@ -118,8 +129,11 @@ class DXBCShaderTranslator : public ShaderTranslator {
        */
       u32 param_gen_point : 1;
       u32 dynamic_addressable_register_count : 8;
-      /** Used without ROV only. */
-      DepthStencilMode depth_stencil_mode : 2;
+      /**
+       * Used without ROV only. Widened from 2 bits as the last field, so stored values 0 to 3 keep
+       * their meaning and kVersion is unchanged.
+       */
+      DepthStencilMode depth_stencil_mode : 3;
     } pixel;
 
     explicit Modification(u64 modification_value = 0) : value(modification_value) {
@@ -685,6 +699,10 @@ class DXBCShaderTranslator : public ShaderTranslator {
     if (GetCurrentShader().IsDepthWritten()) {
       return true;
     }
+    if (IsDSVApplyingPolygonOffset()) {
+      // Holds the raster depth derivatives, taken before guest control flow or kill.
+      return true;
+    }
     return false;
   }
   bool IsDSVWritingFloat24Depth() const {
@@ -694,7 +712,27 @@ class DXBCShaderTranslator : public ShaderTranslator {
     Modification::DepthStencilMode depth_stencil_mode =
         GetDXBCShaderModification().pixel.depth_stencil_mode;
     return depth_stencil_mode == Modification::DepthStencilMode::kFloat24Truncating ||
-           depth_stencil_mode == Modification::DepthStencilMode::kFloat24Rounding;
+           depth_stencil_mode == Modification::DepthStencilMode::kFloat24Rounding ||
+           depth_stencil_mode == Modification::DepthStencilMode::kFloat24TruncatingPolygonOffset ||
+           depth_stencil_mode == Modification::DepthStencilMode::kFloat24RoundingPolygonOffset;
+  }
+  /** Whether the non-ROV pixel shader applies the polygon offset through its depth output. */
+  bool IsDSVApplyingPolygonOffset() const {
+    if (edram_rov_used_) {
+      return false;
+    }
+    Modification::DepthStencilMode depth_stencil_mode =
+        GetDXBCShaderModification().pixel.depth_stencil_mode;
+    return depth_stencil_mode == Modification::DepthStencilMode::kPolygonOffset ||
+           depth_stencil_mode == Modification::DepthStencilMode::kFloat24TruncatingPolygonOffset ||
+           depth_stencil_mode == Modification::DepthStencilMode::kFloat24RoundingPolygonOffset;
+  }
+  /** Whether the non-ROV float24 conversion truncates rather than rounds. */
+  bool IsDSVFloat24Truncating() const {
+    Modification::DepthStencilMode depth_stencil_mode =
+        GetDXBCShaderModification().pixel.depth_stencil_mode;
+    return depth_stencil_mode == Modification::DepthStencilMode::kFloat24Truncating ||
+           depth_stencil_mode == Modification::DepthStencilMode::kFloat24TruncatingPolygonOffset;
   }
   /** Reports whether it is possible and worthwhile to skip running the shader for 2x2 quads. */
   bool IsROVDepthStencilEarly() const {

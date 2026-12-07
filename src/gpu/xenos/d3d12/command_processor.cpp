@@ -2228,18 +2228,28 @@ bool D3D12CommandProcessor::IssueDraw([[maybe_unused]] xenos::PrimitiveType prim
                                      regs.Get<xenos::reg::SQ_PROGRAM_CNTL>(),
                                      regs.Get<xenos::reg::SQ_CONTEXT_MISC>(), ps_param_gen_pos))
                               : 0;
+  u32 normalized_color_mask =
+      pixel_shader ? draw_state::GetNormalizedColorMask(regs, pixel_shader->GetWritesColorTargets())
+                   : 0;
+  // Decal draws with a polygon offset get it in the pixel shader on the host render target path.
+  draw_state::HostDepthPolygonOffset host_depth_polygon_offset;
+  bool apply_host_depth_polygon_offset =
+      pixel_shader && !pixel_shader->IsDepthWritten() &&
+      GetXenosSettings().depth_bias_shader_offset.Get() &&
+      render_target_cache_->GetPath() == RenderTargetCache::Path::kHostRenderTargets &&
+      draw_state::GetHostDepthPolygonOffsetIfNeeded(regs, primitive_polygonal,
+                                                    normalized_depth_control,
+                                                    normalized_color_mask,
+                                                    host_depth_polygon_offset);
+
   DXBCShaderTranslator::Modification vertex_shader_modification =
       pipeline_cache_->GetCurrentVertexShaderModification(
           *vertex_shader, primitive_processing_result.host_vertex_shader_type, interpolator_mask);
   DXBCShaderTranslator::Modification pixel_shader_modification =
-      pixel_shader
-          ? pipeline_cache_->GetCurrentPixelShaderModification(
-                *pixel_shader, interpolator_mask, ps_param_gen_pos, normalized_depth_control)
-          : DXBCShaderTranslator::Modification(0);
-
-  u32 normalized_color_mask =
-      pixel_shader ? draw_state::GetNormalizedColorMask(regs, pixel_shader->GetWritesColorTargets())
-                   : 0;
+      pixel_shader ? pipeline_cache_->GetCurrentPixelShaderModification(
+                         *pixel_shader, interpolator_mask, ps_param_gen_pos,
+                         normalized_depth_control, apply_host_depth_polygon_offset)
+                   : DXBCShaderTranslator::Modification(0);
   if (!render_target_cache_->Update(is_rasterization_done, normalized_depth_control,
                                     normalized_color_mask, *vertex_shader)) {
     return false;
@@ -2335,7 +2345,9 @@ bool D3D12CommandProcessor::IssueDraw([[maybe_unused]] xenos::PrimitiveType prim
   UpdateSystemConstantValues(memexport_used, primitive_polygonal,
                              primitive_processing_result.line_loop_closing_index,
                              primitive_processing_result.host_shader_index_endian, viewport_info,
-                             used_texture_mask, normalized_depth_control, normalized_color_mask);
+                             used_texture_mask, normalized_depth_control, normalized_color_mask,
+                             apply_host_depth_polygon_offset ? &host_depth_polygon_offset
+                                                             : nullptr);
 
   if (!UpdateBindings(vertex_shader, pixel_shader, root_signature, memexport_used)) {
     return false;
@@ -3413,7 +3425,8 @@ void D3D12CommandProcessor::UpdateSystemConstantValues(
     bool shared_memory_is_uav, bool primitive_polygonal, u32 line_loop_closing_index,
     xenos::Endian index_endian, const draw_state::HostViewport& viewport_info,
     u32 used_texture_mask, xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
-    u32 normalized_color_mask) {
+    u32 normalized_color_mask,
+    const draw_state::HostDepthPolygonOffset* host_depth_polygon_offset) {
 #if REXGPU_FINE_GRAINED_DRAW_SCOPES
   REX_PROFILE_SCOPE("gpu");
 #endif  // REXGPU_FINE_GRAINED_DRAW_SCOPES
@@ -3705,6 +3718,25 @@ void D3D12CommandProcessor::UpdateSystemConstantValues(
         system_constants_.edram_rt_blend_factors_ops[i] = blend_factors_ops;
       }
     }
+  }
+
+  if (!edram_rov_used && host_depth_polygon_offset) {
+    // Host depth units from GetHostDepthPolygonOffsetIfNeeded. Like ROV, non square scaling takes
+    // the max to revert the worst case, as less bias means Z fighting.
+    f32 scale_factor =
+        static_cast<f32>(std::max(draw_resolution_scale_x, draw_resolution_scale_y));
+    f32 poly_offset_front_scale = host_depth_polygon_offset->front_scale * scale_factor;
+    f32 poly_offset_back_scale = host_depth_polygon_offset->back_scale * scale_factor;
+    dirty |= system_constants_.edram_poly_offset_front_scale != poly_offset_front_scale;
+    system_constants_.edram_poly_offset_front_scale = poly_offset_front_scale;
+    dirty |= system_constants_.edram_poly_offset_front_offset !=
+             host_depth_polygon_offset->front_offset;
+    system_constants_.edram_poly_offset_front_offset = host_depth_polygon_offset->front_offset;
+    dirty |= system_constants_.edram_poly_offset_back_scale != poly_offset_back_scale;
+    system_constants_.edram_poly_offset_back_scale = poly_offset_back_scale;
+    dirty |=
+        system_constants_.edram_poly_offset_back_offset != host_depth_polygon_offset->back_offset;
+    system_constants_.edram_poly_offset_back_offset = host_depth_polygon_offset->back_offset;
   }
 
   if (edram_rov_used) {

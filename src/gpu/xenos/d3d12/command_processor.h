@@ -375,12 +375,12 @@ class D3D12CommandProcessor : public CommandProcessor {
   void UpdateFixedFunctionState(const draw_state::HostViewport& host_viewport,
                                 const draw_state::Scissor& scissor, bool primitive_polygonal,
                                 xenos::reg::RB_DEPTHCONTROL normalized_depth_control);
-  void UpdateSystemConstantValues(bool shared_memory_is_uav, bool primitive_polygonal,
-                                  u32 line_loop_closing_index, xenos::Endian index_endian,
-                                  const draw_state::HostViewport& host_viewport,
-                                  u32 used_texture_mask,
-                                  xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
-                                  u32 normalized_color_mask);
+  void UpdateSystemConstantValues(
+      bool shared_memory_is_uav, bool primitive_polygonal, u32 line_loop_closing_index,
+      xenos::Endian index_endian, const draw_state::HostViewport& host_viewport,
+      u32 used_texture_mask, xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
+      u32 normalized_color_mask,
+      const draw_state::HostDepthPolygonOffset* host_depth_polygon_offset);
   bool UpdateBindings(const D3D12Shader* vertex_shader, const D3D12Shader* pixel_shader,
                       ID3D12RootSignature* root_signature, bool shared_memory_is_uav);
   bool IssueCopyReadbackResolvePath();

@@ -160,6 +160,29 @@ REX_GPU_XENOS_API void GetPreferredFacePolygonOffset(const xenos::RegisterFile& 
                                                      bool primitive_polygonal, f32& scale_out,
                                                      f32& offset_out);
 
+/** Host depth units polygon offset, with the scale in pixels at 1x draw resolution scale. */
+struct HostDepthPolygonOffset {
+  f32 front_scale = 0.0f;
+  f32 front_offset = 0.0f;
+  f32 back_scale = 0.0f;
+  f32 back_offset = 0.0f;
+};
+
+/**
+ * Detects decal style coplanar redraws whose tiny guest polygon offset the host fixed function
+ * depth bias cannot reproduce, so it is applied through the pixel shader depth output instead.
+ *
+ * Kept to LEQUAL/GEQUAL draws with color writes and no stencil or alpha to mask, as shader depth
+ * output disables early Z and changes coverage behavior elsewhere (hair, foliage, stencil masks).
+ *
+ * @param polygon_offset_out Receives the offsets, zero if not needed.
+ * @return Whether the polygon offset must be applied in the pixel shader.
+ */
+REX_GPU_XENOS_API bool GetHostDepthPolygonOffsetIfNeeded(
+    const xenos::RegisterFile& regs, bool primitive_polygonal,
+    xenos::reg::RB_DEPTHCONTROL normalized_depth_control, u32 normalized_color_mask,
+    HostDepthPolygonOffset& polygon_offset_out);
+
 inline bool IsCoverageAlphaDependent(xenos::reg::RB_COLORCONTROL rb_colorcontrol) {
   return (rb_colorcontrol.alpha_test_enable &&
           rb_colorcontrol.alpha_func != xenos::CompareFunction::kAlways) ||
