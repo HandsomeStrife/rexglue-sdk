@@ -133,6 +133,12 @@ class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
                                        bool blocking);
 
   /**
+   * The middle of the pipeline storage file name, such as rtv.d3d12, fixed once Initialize has
+   * chosen the render target path. Empty for a backend without pipeline storage.
+   */
+  virtual std::string_view GetPipelineStorageKind() const { return {}; }
+
+  /**
    * Sets the primary ring buffer. The worker applies it before it reads the next packet, so the
    * read index is 0 once it returns to its loop, and the call does not wait for the worker.
    *

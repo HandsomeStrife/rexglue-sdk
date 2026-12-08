@@ -52,6 +52,11 @@ class PipelineCache {
  public:
   static constexpr size_t kLayoutUIDEmpty = 0;
 
+  /** The header version of the pipeline storage (.xpso) files this cache reads and writes. */
+  static u32 GetPipelineStorageVersion();
+  /** The header version of the shader storage (.xsh) file. */
+  static u32 GetShaderStorageVersion();
+
   PipelineCache(D3D12CommandProcessor& command_processor, const xenos::RegisterFile& register_file,
                 const D3D12RenderTargetCache& render_target_cache, bool bindless_resources_used);
   ~PipelineCache();

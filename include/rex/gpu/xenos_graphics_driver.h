@@ -73,6 +73,12 @@ class IXenosGraphicsDriver : public IGraphicsDriver {
    * @return False when stopped.
    */
   virtual bool WaitForTitleStart([[maybe_unused]] const std::stop_token& stop) { return true; }
+
+  /** See IGraphicsSystem::GetHostGpuInfo. */
+  virtual HostGpuInfo GetHostGpuInfo() const { return {}; }
+
+  /** See IGraphicsSystem::GetShaderStorageInfo. */
+  virtual ShaderStorageInfo GetShaderStorageInfo() const { return {}; }
 };
 
 }  // namespace rex::gpu

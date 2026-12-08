@@ -42,6 +42,8 @@ class GraphicsSystem final : public rex::gpu::IGraphicsSystem, public IGraphicsC
   [[nodiscard]] ScopeGuard OnPipelinePrecompileProgress(
       MoveOnlyFunction<void(const rex::gpu::PipelinePrecompileProgress&)> fn) override;
   void ReleaseTitleHold() override;
+  rex::gpu::HostGpuInfo GetHostGpuInfo() const override;
+  rex::gpu::ShaderStorageInfo GetShaderStorageInfo() const override;
 
   [[nodiscard]] Result<void> AttachTitle(const TitleInfo& info, IPhysicalMemory& memory,
                                          IPhysicalWriteWatch& watch,

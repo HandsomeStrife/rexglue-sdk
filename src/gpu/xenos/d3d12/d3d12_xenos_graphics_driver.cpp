@@ -20,6 +20,7 @@
 #include <rex/driver_context.h>
 #include <rex/settings_registry.h>
 #include "gpu/xenos/host/d3d12/d3d12_objects.h"
+#include "gpu/xenos/host/d3d12/d3d12_provider.h"
 
 namespace rex::gpu::d3d12 {
 
@@ -51,6 +52,28 @@ void D3D12XenosGraphicsDriver::Shutdown() {
     d3d12_registry_->Unregister(d3d12_settings_);
     d3d12_registry_ = nullptr;
   }
+}
+
+HostGpuInfo D3D12XenosGraphicsDriver::GetHostGpuInfo() const {
+  HostGpuInfo info;
+  info.api = "d3d12";
+  if (const auto* provider = static_cast<const D3D12Provider*>(provider_.get())) {
+    info.adapter_name = provider->GetAdapterName();
+    info.vendor_id = static_cast<u32>(provider->GetAdapterVendorID());
+    info.device_id = provider->GetAdapterDeviceID();
+    info.driver_version = provider->GetAdapterDriverVersion();
+  }
+  return info;
+}
+
+ShaderStorageInfo D3D12XenosGraphicsDriver::GetShaderStorageInfo() const {
+  ShaderStorageInfo info;
+  info.pipeline_version = PipelineCache::GetPipelineStorageVersion();
+  info.shader_version = PipelineCache::GetShaderStorageVersion();
+  if (command_processor_) {
+    info.pipeline_storage_kind = std::string(command_processor_->GetPipelineStorageKind());
+  }
+  return info;
 }
 
 void D3D12XenosGraphicsDriver::CreateProvider(bool /*with_presentation*/) {

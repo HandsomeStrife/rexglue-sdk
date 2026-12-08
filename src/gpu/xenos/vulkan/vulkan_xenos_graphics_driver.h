@@ -28,6 +28,9 @@ class VulkanXenosGraphicsDriver : public XenosGraphicsDriverBase {
   [[nodiscard]] Result<void> Initialize(IDriverContext& context) override;
   void Shutdown() override;
 
+  HostGpuInfo GetHostGpuInfo() const override;
+  ShaderStorageInfo GetShaderStorageInfo() const override;
+
   const VulkanSettings& GetVulkanSettings() const { return vulkan_settings_; }
 
   std::string_view GetName() const override { return "vulkan"; }

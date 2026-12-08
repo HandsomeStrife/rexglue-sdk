@@ -230,6 +230,8 @@ class D3D12CommandProcessor : public CommandProcessor {
 
   void IssueSwap(u32 frontbuffer_ptr, u32 frontbuffer_width, u32 frontbuffer_height) override;
 
+  std::string_view GetPipelineStorageKind() const override;
+
   void OnPrimaryBufferEnd() override;
 
   Shader* LoadShader(xenos::ShaderType shader_type, u32 guest_address, const u32* host_address,

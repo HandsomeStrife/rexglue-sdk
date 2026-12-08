@@ -95,6 +95,19 @@ REX_DECLARE_INTERFACE(IGraphicsSystem, 5)
    * on in the background. Any thread, any time, and does nothing when the title is not held.
    */
   virtual void ReleaseTitleHold() = 0;
+
+  /**
+   * Returns the host GPU and graphics driver version the Xenos driver renders with, known once the
+   * app has initialised. Empty without a Xenos driver.
+   */
+  virtual HostGpuInfo GetHostGpuInfo() const = 0;
+
+  /**
+   * Returns the storage file versions of the selected Xenos driver, known once the app has
+   * initialised, and the pipeline storage kind once a title has attached. Call it from the thread
+   * that launches and unloads titles. Empty without a Xenos driver.
+   */
+  virtual ShaderStorageInfo GetShaderStorageInfo() const = 0;
 };
 
 }  // namespace rex::gpu

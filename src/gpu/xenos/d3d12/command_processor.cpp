@@ -136,6 +136,15 @@ void D3D12CommandProcessor::InvalidateGPUMemory() {
   }
 }
 
+std::string_view D3D12CommandProcessor::GetPipelineStorageKind() const {
+  if (!render_target_cache_) {
+    return {};
+  }
+  return render_target_cache_->GetPath() == RenderTargetCache::Path::kPixelShaderInterlock
+             ? "rov.d3d12"
+             : "rtv.d3d12";
+}
+
 void D3D12CommandProcessor::InitializeShaderStorage(const std::filesystem::path& cache_root,
                                                     u32 title_id, bool blocking) {
   CommandProcessor::InitializeShaderStorage(cache_root, title_id, blocking);

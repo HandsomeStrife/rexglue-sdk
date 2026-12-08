@@ -63,6 +63,15 @@ void GraphicsSystem::ReleaseTitleHold() {
   }
 }
 
+rex::gpu::HostGpuInfo GraphicsSystem::GetHostGpuInfo() const {
+  return state_->xenos != nullptr ? state_->xenos->GetHostGpuInfo() : rex::gpu::HostGpuInfo{};
+}
+
+rex::gpu::ShaderStorageInfo GraphicsSystem::GetShaderStorageInfo() const {
+  return state_->xenos != nullptr ? state_->xenos->GetShaderStorageInfo()
+                                  : rex::gpu::ShaderStorageInfo{};
+}
+
 bool GraphicsSystem::IsTitleStartHeld() const {
   return state_->xenos != nullptr && state_->xenos->IsTitleStartHeld();
 }

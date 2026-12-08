@@ -220,6 +220,14 @@ void PipelineCache::Shutdown() {
   gpu::d3d12::objects::ReleaseAndNull(dxbc_converter_);
 }
 
+u32 PipelineCache::GetPipelineStorageVersion() {
+  return std::max(PipelineDescription::kVersion, DXBCShaderTranslator::Modification::kVersion);
+}
+
+u32 PipelineCache::GetShaderStorageVersion() {
+  return ShaderStoredHeader::kVersion;
+}
+
 void PipelineCache::InitializeShaderStorage(const std::filesystem::path& cache_root, u32 title_id,
                                             bool blocking) {
   ShutdownShaderStorage();
@@ -275,8 +283,7 @@ void PipelineCache::InitializeShaderStorage(const std::filesystem::path& cache_r
   const u32 pipeline_storage_magic = 0x53504558;
   // 'DXRO' or 'DXRT'.
   const u32 pipeline_storage_magic_api = edram_rov_used ? 0x4F525844 : 0x54525844;
-  const u32 pipeline_storage_version =
-      std::max(PipelineDescription::kVersion, DXBCShaderTranslator::Modification::kVersion);
+  const u32 pipeline_storage_version = GetPipelineStorageVersion();
   struct {
     u32 magic;
     u32 magic_api;
@@ -352,7 +359,7 @@ void PipelineCache::InitializeShaderStorage(const std::filesystem::path& cache_r
                                 sizeof(shader_storage_file_header)) ==
           sizeof(shader_storage_file_header) &&
       shader_storage_file_header.magic == shader_storage_magic &&
-      shader_storage_file_header.version == ShaderStoredHeader::kVersion) {
+      shader_storage_file_header.version == GetShaderStorageVersion()) {
     u64 shader_storage_valid_bytes = sizeof(shader_storage_file_header);
     ShaderStoredHeader shader_header;
     std::vector<u32> ucode_dwords;
@@ -506,7 +513,7 @@ void PipelineCache::InitializeShaderStorage(const std::filesystem::path& cache_r
   } else {
     platform::ResetStorageFile(storage_.shader_file, storage_.shader_file_path, 0);
     shader_storage_file_header.magic = shader_storage_magic;
-    shader_storage_file_header.version = ShaderStoredHeader::kVersion;
+    shader_storage_file_header.version = GetShaderStorageVersion();
     platform::AppendStorageFile(storage_.shader_file, &shader_storage_file_header,
                                 sizeof(shader_storage_file_header));
   }

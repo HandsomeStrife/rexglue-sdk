@@ -29,6 +29,9 @@ class D3D12XenosGraphicsDriver : public XenosGraphicsDriverBase {
   [[nodiscard]] Result<void> Initialize(IDriverContext& context) override;
   void Shutdown() override;
 
+  HostGpuInfo GetHostGpuInfo() const override;
+  ShaderStorageInfo GetShaderStorageInfo() const override;
+
   const D3D12Settings& GetD3D12Settings() const { return d3d12_settings_; }
 
   std::string_view GetName() const override { return "d3d12"; }

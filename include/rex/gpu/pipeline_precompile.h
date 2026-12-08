@@ -10,6 +10,8 @@
 
 #pragma once
 
+#include <string>
+
 #include <rex/types.h>
 
 namespace rex::gpu {
@@ -43,6 +45,42 @@ struct PipelinePrecompileProgress {
   bool title_held = false;
 
   bool IsDone() const { return phase == Phase::kDone; }
+};
+
+/**
+ * The host GPU the Xenos driver renders with, for telling whether the driver's own compiled shader
+ * cache is probably still warm. See IGraphicsSystem::GetHostGpuInfo.
+ */
+struct HostGpuInfo {
+  /** d3d12 or vulkan, empty without a Xenos driver. */
+  std::string api;
+  /** The adapter or physical device name, UTF-8. */
+  std::string adapter_name;
+  u32 vendor_id = 0;
+  u32 device_id = 0;
+  /**
+   * The graphics driver version as the vendor writes it: the user-mode driver version a.b.c.d on
+   * D3D12, VkPhysicalDeviceProperties::driverVersion decoded per vendor on Vulkan. Empty when the
+   * driver doesn't report one.
+   */
+  std::string driver_version;
+};
+
+/**
+ * The format of the shader storage files in <cache_root>/shaders/shareable, for tools that write
+ * them before the title attaches. See IGraphicsSystem::GetShaderStorageInfo.
+ */
+struct ShaderStorageInfo {
+  /** Header version of this driver's pipeline storage (.xpso) files; 0 without a Xenos driver. */
+  u32 pipeline_version = 0;
+  /** Header version of the shader storage (.xsh) file; 0 without a Xenos driver. */
+  u32 shader_version = 0;
+  /**
+   * The middle of the pipeline storage file name the attached title uses, such as rtv.d3d12 in
+   * 445007EB.rtv.d3d12.xpso (rov.d3d12, fbo.vk and fsi.vk are the others). Empty before a title
+   * attaches.
+   */
+  std::string pipeline_storage_kind;
 };
 
 }  // namespace rex::gpu

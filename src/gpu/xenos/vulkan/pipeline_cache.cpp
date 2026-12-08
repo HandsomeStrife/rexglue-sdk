@@ -194,6 +194,14 @@ bool VulkanPipelineCache::Initialize() {
   return true;
 }
 
+u32 VulkanPipelineCache::GetPipelineStorageVersion() {
+  return std::max(PipelineDescription::kVersion, SPIRVShaderTranslator::Modification::kVersion);
+}
+
+u32 VulkanPipelineCache::GetShaderStorageVersion() {
+  return ShaderStoredHeader::kVersion;
+}
+
 void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& cache_root,
                                                   u32 title_id, bool blocking) {
   ShutdownShaderStorage();
@@ -251,8 +259,7 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
   // 'XEPS'.
   const u32 pipeline_storage_magic = 0x53504558;
   const u32 pipeline_storage_magic_api = edram_fragment_shader_interlock ? 1u : 0u;
-  const u32 pipeline_storage_version =
-      std::max(PipelineDescription::kVersion, SPIRVShaderTranslator::Modification::kVersion);
+  const u32 pipeline_storage_version = GetPipelineStorageVersion();
   struct {
     u32 magic;
     u32 magic_api;
@@ -339,7 +346,7 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
                                 sizeof(shader_storage_file_header)) ==
           sizeof(shader_storage_file_header) &&
       shader_storage_file_header.magic == shader_storage_magic &&
-      shader_storage_file_header.version == ShaderStoredHeader::kVersion) {
+      shader_storage_file_header.version == GetShaderStorageVersion()) {
     u64 shader_storage_valid_bytes = sizeof(shader_storage_file_header);
     ShaderStoredHeader shader_header;
     std::vector<u32> ucode_dwords;
@@ -373,7 +380,7 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
   } else {
     platform::ResetStorageFile(storage_.shader_file, storage_.shader_file_path, 0);
     shader_storage_file_header.magic = shader_storage_magic;
-    shader_storage_file_header.version = ShaderStoredHeader::kVersion;
+    shader_storage_file_header.version = GetShaderStorageVersion();
     platform::AppendStorageFile(storage_.shader_file, &shader_storage_file_header,
                                 sizeof(shader_storage_file_header));
   }
