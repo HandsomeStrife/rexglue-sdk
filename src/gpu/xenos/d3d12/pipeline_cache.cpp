@@ -240,7 +240,9 @@ void PipelineCache::InitializeShaderStorage(const std::filesystem::path& cache_r
   // held for it starts.
   PipelinePrecompileTracker& precompile =
       command_processor_.GetGraphicsDriver().GetPipelinePrecompileTracker();
-  precompile.BeginTranslating();
+  precompile.BeginTranslating(
+      render_target_cache_.GetPath() == RenderTargetCache::Path::kPixelShaderInterlock ? "rov.d3d12"
+                                                                                      : "rtv.d3d12");
   bool precompile_queued = false;
   ScopeGuard precompile_finish_guard([&precompile, &precompile_queued] {
     if (!precompile_queued) {

@@ -281,8 +281,6 @@ class VulkanCommandProcessor : public CommandProcessor {
 
   void IssueSwap(u32 frontbuffer_ptr, u32 frontbuffer_width, u32 frontbuffer_height) override;
 
-  std::string_view GetPipelineStorageKind() const override;
-
   Shader* LoadShader(xenos::ShaderType shader_type, u32 guest_address, const u32* host_address,
                      u32 dword_count) override;
 

@@ -82,8 +82,9 @@ struct ShaderStorageInfo {
   u32 pipeline_record_size = 0;
   /**
    * The middle of the pipeline storage file name the attached title uses, such as rtv.d3d12 in
-   * 445007EB.rtv.d3d12.xpso (rov.d3d12, fbo.vk and fsi.vk are the others). Empty before a title
-   * attaches.
+   * 445007EB.rtv.d3d12.xpso (rov.d3d12, fbo.vk and fsi.vk are the others). Known once the stored
+   * list starts loading (phase kTranslating, shortly after the title attaches); empty before that
+   * and for a launch without shader storage.
    */
   std::string pipeline_storage_kind;
 };

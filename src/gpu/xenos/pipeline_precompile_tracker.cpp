@@ -62,6 +62,7 @@ void PipelinePrecompileTracker::Reset(bool hold_title, std::chrono::seconds hold
     held_.store(false, std::memory_order_release);
     hold_timeout_ = hold_timeout;
   }
+  storage_kind_.store(nullptr, std::memory_order_release);
   total_.store(0, std::memory_order_relaxed);
   done_.store(0, std::memory_order_relaxed);
   failed_.store(0, std::memory_order_relaxed);
@@ -74,7 +75,8 @@ void PipelinePrecompileTracker::Reset(bool hold_title, std::chrono::seconds hold
   Notify(true);
 }
 
-void PipelinePrecompileTracker::BeginTranslating() {
+void PipelinePrecompileTracker::BeginTranslating(const char* storage_kind) {
+  storage_kind_.store(storage_kind, std::memory_order_release);
   start_ticks_.store(NowTicks(), std::memory_order_relaxed);
   end_ticks_.store(0, std::memory_order_relaxed);
   phase_.store(Progress::Phase::kTranslating, std::memory_order_release);

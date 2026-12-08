@@ -42,8 +42,16 @@ class REX_GPU_XENOS_API PipelinePrecompileTracker {
   /** Back to kNotStarted for a new title launch, with the hold set as given. */
   void Reset(bool hold_title, std::chrono::seconds hold_timeout);
 
-  /** Starts kTranslating. Command processor thread. */
-  void BeginTranslating();
+  /**
+   * Starts kTranslating. Command processor thread.
+   *
+   * @param storage_kind The middle of the pipeline storage file name, such as rtv.d3d12: a string
+   *        literal, kept until the next Reset.
+   */
+  void BeginTranslating(const char* storage_kind);
+
+  /** The storage kind of this launch, or null before kTranslating. Any thread. */
+  const char* GetStorageKind() const { return storage_kind_.load(std::memory_order_acquire); }
 
   /**
    * Starts kCreating for a list of stored pipelines, or goes to kDone when it is empty.
@@ -97,6 +105,7 @@ class REX_GPU_XENOS_API PipelinePrecompileTracker {
   std::atomic<i64> end_ticks_{0};
   std::atomic<i64> last_notify_ticks_{0};
 
+  std::atomic<const char*> storage_kind_{nullptr};
   std::atomic<bool> hold_{false};
   std::atomic<bool> held_{false};
   std::chrono::seconds hold_timeout_{0};

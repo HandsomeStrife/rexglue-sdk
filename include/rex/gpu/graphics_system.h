@@ -104,8 +104,8 @@ REX_DECLARE_INTERFACE(IGraphicsSystem, 5)
 
   /**
    * Returns the storage file versions of the selected Xenos driver, known once the app has
-   * initialised, and the pipeline storage kind once a title has attached. Call it from the thread
-   * that launches and unloads titles. Empty without a Xenos driver.
+   * initialised, and the pipeline storage kind once the title's stored list starts loading. Any
+   * thread. Empty without a Xenos driver.
    */
   virtual ShaderStorageInfo GetShaderStorageInfo() const = 0;
 };

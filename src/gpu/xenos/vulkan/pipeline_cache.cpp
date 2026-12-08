@@ -218,7 +218,9 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
   // every return before they are queued ends it, so a title held for it starts.
   PipelinePrecompileTracker& precompile =
       command_processor_.GetGraphicsDriver().GetPipelinePrecompileTracker();
-  precompile.BeginTranslating();
+  precompile.BeginTranslating(
+      render_target_cache_.GetPath() == RenderTargetCache::Path::kPixelShaderInterlock ? "fsi.vk"
+                                                                                      : "fbo.vk");
   bool precompile_queued = false;
   ScopeGuard precompile_finish_guard([&precompile, &precompile_queued] {
     if (!precompile_queued) {

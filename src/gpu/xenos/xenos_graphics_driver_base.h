@@ -94,6 +94,9 @@ class REX_GPU_XENOS_API XenosGraphicsDriverBase : public IXenosGraphicsDriver,
 
   /** The progress of the stored pipeline creation, reported by the pipeline cache. */
   PipelinePrecompileTracker& GetPipelinePrecompileTracker() { return pipeline_precompile_; }
+  const PipelinePrecompileTracker& GetPipelinePrecompileTracker() const {
+    return pipeline_precompile_;
+  }
 
   ::rex::gpu::Presenter* GetHostPresenter() const {
     return presentation_ ? presentation_->GetPresenter() : nullptr;

@@ -598,15 +598,6 @@ void VulkanCommandProcessor::InvalidateGPUMemory() {
   }
 }
 
-std::string_view VulkanCommandProcessor::GetPipelineStorageKind() const {
-  if (!render_target_cache_) {
-    return {};
-  }
-  return render_target_cache_->GetPath() == RenderTargetCache::Path::kPixelShaderInterlock
-             ? "fsi.vk"
-             : "fbo.vk";
-}
-
 void VulkanCommandProcessor::InitializeShaderStorage(const std::filesystem::path& cache_root,
                                                      u32 title_id, bool blocking) {
   CommandProcessor::InitializeShaderStorage(cache_root, title_id, blocking);
