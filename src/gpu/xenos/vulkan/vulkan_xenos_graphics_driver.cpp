@@ -88,6 +88,7 @@ ShaderStorageInfo VulkanXenosGraphicsDriver::GetShaderStorageInfo() const {
   ShaderStorageInfo info;
   info.pipeline_version = VulkanPipelineCache::GetPipelineStorageVersion();
   info.shader_version = VulkanPipelineCache::GetShaderStorageVersion();
+  info.pipeline_record_size = VulkanPipelineCache::GetPipelineStorageRecordSize();
   if (command_processor_) {
     info.pipeline_storage_kind = std::string(command_processor_->GetPipelineStorageKind());
   }

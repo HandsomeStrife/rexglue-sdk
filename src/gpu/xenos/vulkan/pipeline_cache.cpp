@@ -202,6 +202,10 @@ u32 VulkanPipelineCache::GetShaderStorageVersion() {
   return ShaderStoredHeader::kVersion;
 }
 
+u32 VulkanPipelineCache::GetPipelineStorageRecordSize() {
+  return static_cast<u32>(sizeof(PipelineStoredDescription));
+}
+
 void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& cache_root,
                                                   u32 title_id, bool blocking) {
   ShutdownShaderStorage();

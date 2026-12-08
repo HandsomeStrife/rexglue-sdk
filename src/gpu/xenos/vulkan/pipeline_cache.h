@@ -61,6 +61,8 @@ class VulkanPipelineCache {
   static u32 GetPipelineStorageVersion();
   /** The header version of the shader storage (.xsh) file. */
   static u32 GetShaderStorageVersion();
+  /** Bytes per pipeline storage record: the description hash and the description. */
+  static u32 GetPipelineStorageRecordSize();
 
   class IPipelineLayoutProvider : public NonCopyable {
    public:

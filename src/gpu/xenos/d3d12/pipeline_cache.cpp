@@ -228,6 +228,10 @@ u32 PipelineCache::GetShaderStorageVersion() {
   return ShaderStoredHeader::kVersion;
 }
 
+u32 PipelineCache::GetPipelineStorageRecordSize() {
+  return static_cast<u32>(sizeof(PipelineStoredDescription));
+}
+
 void PipelineCache::InitializeShaderStorage(const std::filesystem::path& cache_root, u32 title_id,
                                             bool blocking) {
   ShutdownShaderStorage();

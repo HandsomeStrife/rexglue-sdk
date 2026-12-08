@@ -76,6 +76,11 @@ struct ShaderStorageInfo {
   /** Header version of the shader storage (.xsh) file; 0 without a Xenos driver. */
   u32 shader_version = 0;
   /**
+   * Bytes per .xpso record after the 12-byte header: the 8-byte description hash and the
+   * description. 0 without a Xenos driver.
+   */
+  u32 pipeline_record_size = 0;
+  /**
    * The middle of the pipeline storage file name the attached title uses, such as rtv.d3d12 in
    * 445007EB.rtv.d3d12.xpso (rov.d3d12, fbo.vk and fsi.vk are the others). Empty before a title
    * attaches.

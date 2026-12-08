@@ -56,6 +56,8 @@ class PipelineCache {
   static u32 GetPipelineStorageVersion();
   /** The header version of the shader storage (.xsh) file. */
   static u32 GetShaderStorageVersion();
+  /** Bytes per pipeline storage record: the description hash and the description. */
+  static u32 GetPipelineStorageRecordSize();
 
   PipelineCache(D3D12CommandProcessor& command_processor, const xenos::RegisterFile& register_file,
                 const D3D12RenderTargetCache& render_target_cache, bool bindless_resources_used);

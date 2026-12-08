@@ -70,6 +70,7 @@ ShaderStorageInfo D3D12XenosGraphicsDriver::GetShaderStorageInfo() const {
   ShaderStorageInfo info;
   info.pipeline_version = PipelineCache::GetPipelineStorageVersion();
   info.shader_version = PipelineCache::GetShaderStorageVersion();
+  info.pipeline_record_size = PipelineCache::GetPipelineStorageRecordSize();
   if (command_processor_) {
     info.pipeline_storage_kind = std::string(command_processor_->GetPipelineStorageKind());
   }
