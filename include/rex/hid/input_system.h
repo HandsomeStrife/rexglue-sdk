@@ -130,6 +130,12 @@ REX_DECLARE_INTERFACE(IInputSystem, 8)
    */
   virtual void AcquireUIBlock() = 0;
 
+  /**
+   * Ends one AcquireUIBlock. Never waits for a pad read in progress, so the UI thread may call it.
+   * The buttons still held when the last block ends stay hidden from the title until released; the
+   * next pad read takes them, so a button first pressed between the release and that read is
+   * hidden too, until it is released.
+   */
   virtual void ReleaseUIBlock() = 0;
 
   virtual bool IsKeyDown(VirtualKey key) const = 0;
