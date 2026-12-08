@@ -38,6 +38,12 @@ class GraphicsSystem final : public rex::gpu::IGraphicsSystem, public IGraphicsC
   std::string GetDriverName() const override;
   void ReportFrame() override;
   rex::gpu::FrameStats GetFrameStats() const override;
+  rex::gpu::PipelinePrecompileProgress GetPipelinePrecompileProgress() const override;
+  [[nodiscard]] ScopeGuard OnPipelinePrecompileProgress(
+      MoveOnlyFunction<void(const rex::gpu::PipelinePrecompileProgress&)> fn) override;
+  void ReleaseTitleHold() override;
+  rex::gpu::HostGpuInfo GetHostGpuInfo() const override;
+  rex::gpu::ShaderStorageInfo GetShaderStorageInfo() const override;
 
   [[nodiscard]] Result<void> AttachTitle(const TitleInfo& info, IPhysicalMemory& memory,
                                          IPhysicalWriteWatch& watch,
@@ -49,6 +55,8 @@ class GraphicsSystem final : public rex::gpu::IGraphicsSystem, public IGraphicsC
   void WriteRegister(u32 index, u32 value) override;
   void OnSurfaceResized(u32 width, u32 height) override;
   void SetUIPump(MoveOnlyFunction<bool(std::chrono::milliseconds)> serve) override;
+  bool IsTitleStartHeld() const override;
+  bool WaitForTitleStart(const std::stop_token& stop) override;
 
   /**
    * Starts the present thread.

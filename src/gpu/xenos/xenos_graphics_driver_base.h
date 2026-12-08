@@ -34,6 +34,7 @@
 #include "gpu/xenos/host/graphics_provider.h"
 #include "gpu/xenos/host/presenter.h"
 #include "gpu/xenos/host/xenos_presentation.h"
+#include "gpu/xenos/pipeline_precompile_tracker.h"
 #include "gpu/xenos/xenos_settings.h"
 #include "gpu/xenos/xenos_export.h"
 
@@ -84,6 +85,18 @@ class REX_GPU_XENOS_API XenosGraphicsDriverBase : public IXenosGraphicsDriver,
   void EnableReadPointerWriteBack(u32 address, u32 block_size_log2) override;
   u32 ReadRegister(u32 index) override;
   void WriteRegister(u32 index, u32 value) override;
+  PipelinePrecompileProgress GetPipelinePrecompileProgress() const override;
+  [[nodiscard]] ScopeGuard OnPipelinePrecompileProgress(
+      MoveOnlyFunction<void(const PipelinePrecompileProgress&)> fn) override;
+  void ReleaseTitleHold() override;
+  bool IsTitleStartHeld() const override;
+  bool WaitForTitleStart(const std::stop_token& stop) override;
+
+  /** The progress of the stored pipeline creation, reported by the pipeline cache. */
+  PipelinePrecompileTracker& GetPipelinePrecompileTracker() { return pipeline_precompile_; }
+  const PipelinePrecompileTracker& GetPipelinePrecompileTracker() const {
+    return pipeline_precompile_;
+  }
 
   ::rex::gpu::Presenter* GetHostPresenter() const {
     return presentation_ ? presentation_->GetPresenter() : nullptr;
@@ -182,6 +195,7 @@ class REX_GPU_XENOS_API XenosGraphicsDriverBase : public IXenosGraphicsDriver,
 
   std::atomic_flag host_gpu_loss_reported_;
   bool shader_storage_opened_ = false;
+  PipelinePrecompileTracker pipeline_precompile_;
   std::mutex frame_mutex_;
   std::condition_variable frame_signal_;
   u64 swap_count_ = 0;

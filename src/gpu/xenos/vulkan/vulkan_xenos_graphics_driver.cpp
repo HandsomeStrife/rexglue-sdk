@@ -16,6 +16,7 @@
 #include "gpu/xenos/vulkan/command_processor.h"
 #include "gpu/xenos/vulkan/vulkan_xenos_graphics_driver.h"
 #include "gpu/xenos/host/vulkan/vulkan_provider.h"
+#include "gpu/xenos/vulkan/pipeline_cache.h"
 
 namespace rex::gpu::vulkan {
 
@@ -47,6 +48,51 @@ void VulkanXenosGraphicsDriver::Shutdown() {
     vulkan_registry_->Unregister(vulkan_settings_);
     vulkan_registry_ = nullptr;
   }
+}
+
+namespace {
+
+/** driverVersion is vendor-defined; these are the encodings the vendors document. */
+std::string FormatVulkanDriverVersion(u32 vendor_id, u32 version) {
+  if (vendor_id == 0x10DE) {  // NVIDIA: 10.8.8.6 bits.
+    return std::format("{}.{}.{}.{}", version >> 22, (version >> 14) & 0xFF, (version >> 6) & 0xFF,
+                       version & 0x3F);
+  }
+#if REX_PLATFORM_WIN32
+  if (vendor_id == 0x8086) {  // Intel on Windows: 18.14 bits.
+    return std::format("{}.{}", version >> 14, version & 0x3FFF);
+  }
+#endif
+  return std::format("{}.{}.{}", VK_API_VERSION_MAJOR(version), VK_API_VERSION_MINOR(version),
+                     VK_API_VERSION_PATCH(version));
+}
+
+}  // namespace
+
+HostGpuInfo VulkanXenosGraphicsDriver::GetHostGpuInfo() const {
+  HostGpuInfo info;
+  info.api = "vulkan";
+  if (const auto* provider = static_cast<const VulkanProvider*>(provider_.get())) {
+    if (const VulkanDevice* device = provider->GetVulkanDevice()) {
+      const VulkanDevice::Properties& properties = device->GetProperties();
+      info.adapter_name = properties.deviceName;
+      info.vendor_id = properties.vendorID;
+      info.device_id = properties.deviceID;
+      info.driver_version = FormatVulkanDriverVersion(properties.vendorID, properties.driverVersion);
+    }
+  }
+  return info;
+}
+
+ShaderStorageInfo VulkanXenosGraphicsDriver::GetShaderStorageInfo() const {
+  ShaderStorageInfo info;
+  info.pipeline_version = VulkanPipelineCache::GetPipelineStorageVersion();
+  info.shader_version = VulkanPipelineCache::GetShaderStorageVersion();
+  info.pipeline_record_size = VulkanPipelineCache::GetPipelineStorageRecordSize();
+  if (const char* kind = GetPipelinePrecompileTracker().GetStorageKind()) {
+    info.pipeline_storage_kind = kind;
+  }
+  return info;
 }
 
 void VulkanXenosGraphicsDriver::CreateProvider(bool with_presentation) {

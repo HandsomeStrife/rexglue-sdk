@@ -57,6 +57,13 @@ class VulkanPipelineCache {
  public:
   static constexpr size_t kLayoutUIDEmpty = 0;
 
+  /** The header version of the pipeline storage (.xpso) files this cache reads and writes. */
+  static u32 GetPipelineStorageVersion();
+  /** The header version of the shader storage (.xsh) file. */
+  static u32 GetShaderStorageVersion();
+  /** Bytes per pipeline storage record: the description hash and the description. */
+  static u32 GetPipelineStorageRecordSize();
+
   class IPipelineLayoutProvider : public NonCopyable {
    public:
     virtual ~IPipelineLayoutProvider() = default;

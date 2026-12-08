@@ -89,6 +89,20 @@ class XenosSettings : public SettingOwner {
       bool, async_shader_compilation, true,
       "Compile shaders and create pipelines asynchronously in background threads. This reduces "
       "stutter but may cause brief visual artifacts while pipelines are being prepared");
+  REX_SETTING(i32, async_pipeline_wait_ms, 10,
+              "With async_shader_compilation, how long the draws of one frame may wait in total "
+              "for their pipelines to finish compiling before they are skipped. 0 skips at once "
+              "(pop-in), more trades pop-in for a short hitch",
+              Range{0, 1000});
+  REX_SETTING(bool, precompile_hold_title, false,
+              "Keep the title's main thread from starting until the pipelines of the stored "
+              "pipeline list are created, so a loading screen can cover it. "
+              "IGraphicsSystem::ReleaseTitleHold starts it early",
+              kRequiresRestart);
+  REX_SETTING(i32, precompile_hold_timeout_s, 600,
+              "Start a title held by precompile_hold_title after this many seconds anyway, 0 "
+              "never",
+              Range{0, 86400});
   REX_SETTING(bool, native_2x_msaa, true, "Enable native 2x MSAA");
   REX_SETTING(bool, depth_float24_round, false, "Round float24 depth values");
   REX_SETTING(bool, depth_float24_convert_in_pixel_shader, false,

@@ -12,6 +12,7 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <deque>
 #include <filesystem>
@@ -51,6 +52,13 @@ class PipelineCache {
  public:
   static constexpr size_t kLayoutUIDEmpty = 0;
 
+  /** The header version of the pipeline storage (.xpso) files this cache reads and writes. */
+  static u32 GetPipelineStorageVersion();
+  /** The header version of the shader storage (.xsh) file. */
+  static u32 GetShaderStorageVersion();
+  /** Bytes per pipeline storage record: the description hash and the description. */
+  static u32 GetPipelineStorageRecordSize();
+
   PipelineCache(D3D12CommandProcessor& command_processor, const xenos::RegisterFile& register_file,
                 const D3D12RenderTargetCache& render_target_cache, bool bindless_resources_used);
   ~PipelineCache();
@@ -64,6 +72,22 @@ class PipelineCache {
 
   void EndSubmission();
   bool IsCreatingPipelines();
+
+  /**
+   * Makes a draw's pipeline exist if it is still being created. Command processor thread.
+   *
+   * A pipeline no thread has started yet is created here when wait_until_created is true, else it
+   * jumps the creation queue. The call then waits for the creation threads, without limit when
+   * wait_until_created is true, else up to async_wait.
+   *
+   * @param handle Handle from ConfigurePipeline.
+   * @param wait_until_created True for draws that must not be skipped: synchronous compilation,
+   *        and depth-only draws, which later passes may depth test against.
+   * @param async_wait The longest wait otherwise, 0 to only queue the pipeline first.
+   * @return The pipeline state, or null when it failed or is still being created.
+   */
+  ID3D12PipelineState* AwaitPipeline(void* handle, bool wait_until_created,
+                                     std::chrono::milliseconds async_wait);
 
   D3D12Shader* LoadShader(xenos::ShaderType shader_type, const u32* host_address, u32 dword_count);
   /** Analyzes shader microcode on the translator thread. */
@@ -108,6 +132,15 @@ class PipelineCache {
    */
   ID3D12PipelineState* GetD3D12PipelineByHandle(void* handle) const {
     return reinterpret_cast<const Pipeline*>(handle)->state.load(std::memory_order_acquire);
+  }
+
+  /**
+   * Returns the pipeline's root signature. Read it again after AwaitPipeline: an async pipeline
+   * only gets the one with its pixel shader bindings when its creation prepares it.
+   */
+  ID3D12RootSignature* GetRootSignatureByHandle(void* handle) const {
+    return reinterpret_cast<const Pipeline*>(handle)->root_signature.load(
+        std::memory_order_acquire);
   }
 
  private:
@@ -381,6 +414,14 @@ class PipelineCache {
     D3D12Shader::D3D12Translation* pending_vertex_shader = nullptr;
     D3D12Shader::D3D12Translation* pending_pixel_shader = nullptr;
     u8 priority = 0;
+    /** From the stored pipeline list, counted in the precompile progress. */
+    bool from_storage = false;
+    /** Set by the one thread that creates the pipeline. A queue may hold it twice. */
+    std::atomic<bool> creation_claimed{false};
+    /** Set once creation has succeeded or failed, then creation_finished_cond_ is notified. */
+    std::atomic<bool> creation_finished{false};
+    /** Set when the pipeline is put in creation_urgent_queue_, so it goes there once. */
+    std::atomic<bool> urgent_queued{false};
   };
   struct PipelineCreationPriorityComparator {
     bool operator()(const Pipeline* a, const Pipeline* b) const {
@@ -398,11 +439,25 @@ class PipelineCache {
 
   void CreationThread(size_t thread_index);
   void CreateQueuedPipelinesOnProcessorThread();
+  /** Pops the next pipeline, urgent ones first. creation_request_lock_ must be held. */
+  Pipeline* PopQueuedPipelineLocked();
+  /** Creates a claimed queued pipeline and finishes it. */
+  void CreateClaimedPipeline(Pipeline* pipeline);
+  /** Stores the creation result and wakes the draws waiting for it. */
+  void FinishPipelineCreation(Pipeline* pipeline, ID3D12PipelineState* state);
   std::mutex creation_request_lock_;
   std::condition_variable creation_request_cond_;
   /** Protected with creation_request_lock_, notify_one creation_request_cond_ when set. */
   std::priority_queue<Pipeline*, std::vector<Pipeline*>, PipelineCreationPriorityComparator>
       creation_queue_;
+  /**
+   * Pipelines a draw is waiting for, created before creation_queue_. They stay in creation_queue_
+   * too, and the second pop finds them claimed. Protected with creation_request_lock_.
+   */
+  std::deque<Pipeline*> creation_urgent_queue_;
+  std::mutex creation_finished_mutex_;
+  /** Notified when any pipeline finishes creation, with creation_finished_mutex_. */
+  std::condition_variable creation_finished_cond_;
   /**
    * Number of threads creating a pipeline, incremented on dequeue as the completion event must
    * not trigger before this is 0. Protected with creation_request_lock_.

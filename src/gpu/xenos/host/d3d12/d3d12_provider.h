@@ -12,6 +12,7 @@
 #pragma once
 
 #include <memory>
+#include <string>
 #include <rex/settings_registry.h>
 
 #include "gpu/xenos/host/d3d12/d3d12_api.h"
@@ -83,6 +84,11 @@ class D3D12Provider : public GraphicsProvider {
   }
 
   GPUVendorID GetAdapterVendorID() const { return adapter_vendor_id_; }
+  u32 GetAdapterDeviceID() const { return adapter_device_id_; }
+  /** UTF-8. */
+  const std::string& GetAdapterName() const { return adapter_name_; }
+  /** The user-mode driver version a.b.c.d, empty when DXGI doesn't report it. */
+  const std::string& GetAdapterDriverVersion() const { return adapter_driver_version_; }
 
   D3D12_HEAP_FLAGS GetHeapFlagCreateNotZeroed() const { return heap_flag_create_not_zeroed_; }
   D3D12_PROGRAMMABLE_SAMPLE_POSITIONS_TIER
@@ -162,6 +168,9 @@ class D3D12Provider : public GraphicsProvider {
   u32 descriptor_sizes_[D3D12_DESCRIPTOR_HEAP_TYPE_NUM_TYPES];
 
   GPUVendorID adapter_vendor_id_;
+  u32 adapter_device_id_ = 0;
+  std::string adapter_name_;
+  std::string adapter_driver_version_;
 
   D3D12_HEAP_FLAGS heap_flag_create_not_zeroed_;
   D3D12_PROGRAMMABLE_SAMPLE_POSITIONS_TIER programmable_sample_positions_tier_;

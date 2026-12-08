@@ -11,6 +11,7 @@
 
 #include <bit>
 #include <algorithm>
+#include <chrono>
 #include <cstdarg>
 #include <cstring>
 #include <sstream>
@@ -2283,7 +2284,32 @@ bool D3D12CommandProcessor::IssueDraw([[maybe_unused]] xenos::PrimitiveType prim
     return false;
   }
   if (pipeline_cache_->GetD3D12PipelineByHandle(pipeline_handle) == nullptr) {
-    return true;
+    // Still being created (or failed). Depth-only draws and synchronous compilation wait until
+    // it exists, as later passes may depend on them. Others share a per-frame budget of
+    // async_pipeline_wait_ms, then are skipped, so many new pipelines can't stall one frame long.
+    const XenosSettings& xenos_settings = GetXenosSettings();
+    const bool wait_until_created =
+        !xenos_settings.async_shader_compilation.Get() || pixel_shader_translation == nullptr;
+    if (pipeline_wait_frame_ != frame_current_) {
+      pipeline_wait_frame_ = frame_current_;
+      pipeline_wait_in_frame_ = {};
+    }
+    const auto budget = std::chrono::milliseconds(
+        std::max(xenos_settings.async_pipeline_wait_ms.Get(), 0));
+    const auto wait = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::max(std::chrono::steady_clock::duration(budget) - pipeline_wait_in_frame_,
+                 std::chrono::steady_clock::duration::zero()));
+    const auto wait_start = std::chrono::steady_clock::now();
+    ID3D12PipelineState* awaited =
+        pipeline_cache_->AwaitPipeline(pipeline_handle, wait_until_created, wait);
+    if (!wait_until_created) {
+      pipeline_wait_in_frame_ += std::chrono::steady_clock::now() - wait_start;
+    }
+    if (!awaited) {
+      return true;
+    }
+    // Only now does an async pipeline have the root signature with its pixel shader bindings.
+    root_signature = pipeline_cache_->GetRootSignatureByHandle(pipeline_handle);
   }
 
   // Updating textures may bind pipelines.

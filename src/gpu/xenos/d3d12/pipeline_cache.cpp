@@ -39,6 +39,8 @@
 #include "gpu/xenos/format/dxbc.h"
 #include "gpu/xenos/pipeline_priority.h"
 #include "gpu/xenos/pipeline/shader/dxbc_translator.h"
+#include "gpu/xenos/pipeline_precompile_tracker.h"
+#include "gpu/xenos/xenos_graphics_driver_base.h"
 #include <rex/xenos/register.h>
 #include "gpu/xenos/draw_state.h"
 #include <rex/xenos/format.h>
@@ -53,6 +55,7 @@
 #include <rex/platform/thread.h>
 #include <rex/platform/sync.h>
 #include <rex/types.h>
+#include <rex/utility.h>
 #include "gpu/xenos/host/d3d12/d3d12_objects.h"
 
 namespace rex::gpu::d3d12 {
@@ -217,9 +220,35 @@ void PipelineCache::Shutdown() {
   gpu::d3d12::objects::ReleaseAndNull(dxbc_converter_);
 }
 
+u32 PipelineCache::GetPipelineStorageVersion() {
+  return std::max(PipelineDescription::kVersion, DXBCShaderTranslator::Modification::kVersion);
+}
+
+u32 PipelineCache::GetShaderStorageVersion() {
+  return ShaderStoredHeader::kVersion;
+}
+
+u32 PipelineCache::GetPipelineStorageRecordSize() {
+  return static_cast<u32>(sizeof(PipelineStoredDescription));
+}
+
 void PipelineCache::InitializeShaderStorage(const std::filesystem::path& cache_root, u32 title_id,
                                             bool blocking) {
   ShutdownShaderStorage();
+
+  // Every return before the stored pipelines are queued ends the precompile progress, so a title
+  // held for it starts.
+  PipelinePrecompileTracker& precompile =
+      command_processor_.GetGraphicsDriver().GetPipelinePrecompileTracker();
+  precompile.BeginTranslating(
+      render_target_cache_.GetPath() == RenderTargetCache::Path::kPixelShaderInterlock ? "rov.d3d12"
+                                                                                      : "rtv.d3d12");
+  bool precompile_queued = false;
+  ScopeGuard precompile_finish_guard([&precompile, &precompile_queued] {
+    if (!precompile_queued) {
+      precompile.Finish();
+    }
+  });
 
   auto shader_storage_root = cache_root / "shaders";
   // Shareable files can move between hosts, host PSO blobs belong in shaders/local/.
@@ -260,8 +289,7 @@ void PipelineCache::InitializeShaderStorage(const std::filesystem::path& cache_r
   const u32 pipeline_storage_magic = 0x53504558;
   // 'DXRO' or 'DXRT'.
   const u32 pipeline_storage_magic_api = edram_rov_used ? 0x4F525844 : 0x54525844;
-  const u32 pipeline_storage_version =
-      std::max(PipelineDescription::kVersion, DXBCShaderTranslator::Modification::kVersion);
+  const u32 pipeline_storage_version = GetPipelineStorageVersion();
   struct {
     u32 magic;
     u32 magic_api;
@@ -337,7 +365,7 @@ void PipelineCache::InitializeShaderStorage(const std::filesystem::path& cache_r
                                 sizeof(shader_storage_file_header)) ==
           sizeof(shader_storage_file_header) &&
       shader_storage_file_header.magic == shader_storage_magic &&
-      shader_storage_file_header.version == ShaderStoredHeader::kVersion) {
+      shader_storage_file_header.version == GetShaderStorageVersion()) {
     u64 shader_storage_valid_bytes = sizeof(shader_storage_file_header);
     ShaderStoredHeader shader_header;
     std::vector<u32> ucode_dwords;
@@ -491,7 +519,7 @@ void PipelineCache::InitializeShaderStorage(const std::filesystem::path& cache_r
   } else {
     platform::ResetStorageFile(storage_.shader_file, storage_.shader_file_path, 0);
     shader_storage_file_header.magic = shader_storage_magic;
-    shader_storage_file_header.version = ShaderStoredHeader::kVersion;
+    shader_storage_file_header.version = GetShaderStorageVersion();
     platform::AppendStorageFile(storage_.shader_file, &shader_storage_file_header,
                                 sizeof(shader_storage_file_header));
   }
@@ -499,11 +527,20 @@ void PipelineCache::InitializeShaderStorage(const std::filesystem::path& cache_r
   if (!pipeline_stored_descriptions.empty()) {
     u64 pipeline_creation_start = rex::Clock::GetHostTickCount();
 
+    // With async compilation the stored pipelines are created by the creation threads in the
+    // background, and draws that need one first wait for it briefly (AwaitPipeline). Otherwise,
+    // or when blocking, the command processor thread helps and waits for all of them as before.
+    const bool create_in_background =
+        !blocking && !creation_threads_.empty() &&
+        command_processor_.GetXenosSettings().async_shader_compilation.Get();
+
     size_t creation_thread_original_count = creation_threads_.size();
     size_t creation_thread_needed_count =
-        std::max(std::min(pipeline_stored_descriptions.size(), logical_processor_count) -
-                     static_cast<size_t>(1),
-                 creation_thread_original_count);
+        create_in_background
+            ? creation_thread_original_count
+            : std::max(std::min(pipeline_stored_descriptions.size(), logical_processor_count) -
+                           static_cast<size_t>(1),
+                       creation_thread_original_count);
     while (creation_threads_.size() < creation_thread_needed_count) {
       size_t creation_thread_index = creation_threads_.size();
       std::unique_ptr<rex::platform::Thread> creation_thread = rex::platform::Thread::Create(
@@ -513,7 +550,9 @@ void PipelineCache::InitializeShaderStorage(const std::filesystem::path& cache_r
       creation_threads_.push_back(std::move(creation_thread));
     }
 
-    size_t pipelines_created = 0;
+    // Collected first so the progress total is known before any of them can finish.
+    std::vector<Pipeline*> stored_pipelines_to_create;
+    stored_pipelines_to_create.reserve(pipeline_stored_descriptions.size());
     for (const PipelineStoredDescription& pipeline_stored_description :
          pipeline_stored_descriptions) {
       const PipelineDescription& pipeline_description = pipeline_stored_description.description;
@@ -603,23 +642,38 @@ void PipelineCache::InitializeShaderStorage(const std::filesystem::path& cache_r
               : pipeline_runtime_description.description.depth_write != 0;
       new_pipeline->priority = pipeline_priority::CalculatePipelinePriority(
           bound_rts, shader_writes_color_targets, shader_writes_depth);
+      new_pipeline->from_storage = true;
       pipelines_.emplace(pipeline_stored_description.description_hash,
                          std::move(new_pipeline_owner));
       REX_PROFILE_PLOT("gpu/pipeline_cache/pipelines", pipelines_.size());
-      if (!creation_threads_.empty()) {
-        {
-          std::lock_guard<std::mutex> lock(creation_request_lock_);
-          creation_queue_.push(new_pipeline);
-        }
-        creation_request_cond_.notify_one();
-      } else {
-        new_pipeline->state.store(CreateD3D12Pipeline(pipeline_runtime_description),
-                                  std::memory_order_release);
-      }
-      ++pipelines_created;
+      stored_pipelines_to_create.push_back(new_pipeline);
     }
 
+    const size_t pipelines_created = stored_pipelines_to_create.size();
+    precompile.BeginCreating(static_cast<u32>(pipelines_created));
+    precompile_queued = true;
     if (!creation_threads_.empty()) {
+      {
+        std::lock_guard<std::mutex> lock(creation_request_lock_);
+        for (Pipeline* pipeline : stored_pipelines_to_create) {
+          creation_queue_.push(pipeline);
+        }
+      }
+      creation_request_cond_.notify_all();
+    } else {
+      for (Pipeline* pipeline : stored_pipelines_to_create) {
+        pipeline->creation_claimed.store(true, std::memory_order_release);
+        PipelineRuntimeDescription runtime_description;
+        std::memcpy(&runtime_description, &pipeline->description, sizeof(runtime_description));
+        FinishPipelineCreation(pipeline, CreateD3D12Pipeline(runtime_description));
+      }
+    }
+
+    if (create_in_background) {
+      REXGPU_INFO(
+          "Creating {} graphics pipelines from the storage in the background on {} threads",
+          pipelines_created, creation_threads_.size());
+    } else if (!creation_threads_.empty()) {
       CreateQueuedPipelinesOnProcessorThread();
       if (creation_threads_.size() > creation_thread_original_count) {
         {
@@ -649,12 +703,14 @@ void PipelineCache::InitializeShaderStorage(const std::filesystem::path& cache_r
       }
     }
 
-    REXGPU_INFO(
-        "Created {} graphics pipelines (not including reading the "
-        "descriptions) from the storage in {} milliseconds",
-        pipelines_created,
-        (rex::Clock::GetHostTickCount() - pipeline_creation_start) * 1000 /
-            rex::Clock::GetHostTickFrequency());
+    if (!create_in_background) {
+      REXGPU_INFO(
+          "Created {} graphics pipelines (not including reading the "
+          "descriptions) from the storage in {} milliseconds",
+          pipelines_created,
+          (rex::Clock::GetHostTickCount() - pipeline_creation_start) * 1000 /
+              rex::Clock::GetHostTickFrequency());
+    }
     platform::ResetStorageFile(
         storage_.pipeline_file, storage_.pipeline_file_path,
         static_cast<u64>(sizeof(pipeline_storage_file_header) +
@@ -723,7 +779,8 @@ bool PipelineCache::IsCreatingPipelines() {
     return false;
   }
   std::lock_guard<std::mutex> lock(creation_request_lock_);
-  return !creation_queue_.empty() || creation_threads_busy_ != 0;
+  return !creation_queue_.empty() || !creation_urgent_queue_.empty() ||
+         creation_threads_busy_ != 0;
 }
 
 D3D12Shader* PipelineCache::LoadShader(xenos::ShaderType shader_type, const u32* host_address,
@@ -970,7 +1027,8 @@ bool PipelineCache::ConfigurePipeline(
     }
     creation_request_cond_.notify_one();
   } else {
-    new_pipeline->state.store(CreateD3D12Pipeline(runtime_description), std::memory_order_release);
+    new_pipeline->creation_claimed.store(true, std::memory_order_release);
+    FinishPipelineCreation(new_pipeline, CreateD3D12Pipeline(runtime_description));
   }
 
   if (storage_.pipeline_file.is_open()) {
@@ -2894,7 +2952,8 @@ void PipelineCache::CreationThread(size_t thread_index) {
 
     {
       std::unique_lock<std::mutex> lock(creation_request_lock_);
-      if (thread_index >= creation_threads_shutdown_from_ || creation_queue_.empty()) {
+      if (thread_index >= creation_threads_shutdown_from_ ||
+          (creation_queue_.empty() && creation_urgent_queue_.empty())) {
         if (creation_completion_set_event_ && creation_threads_busy_ == 0) {
           creation_completion_set_event_ = false;
           creation_completion_event_->Set();
@@ -2905,19 +2964,16 @@ void PipelineCache::CreationThread(size_t thread_index) {
         creation_request_cond_.wait(lock);
         continue;
       }
+      pipeline_to_create = PopQueuedPipelineLocked();
+      if (!pipeline_to_create) {
+        // Already created through its other queue entry.
+        continue;
+      }
       // The busy count stays raised until creation completes so the event is not set early.
-      pipeline_to_create = creation_queue_.top();
-      creation_queue_.pop();
       ++creation_threads_busy_;
     }
 
-    PipelineRuntimeDescription runtime_description;
-    if (!PrepareRuntimeDescriptionForQueuedCreation(pipeline_to_create, runtime_description)) {
-      pipeline_to_create->state.store(nullptr, std::memory_order_release);
-    } else {
-      pipeline_to_create->state.store(CreateD3D12Pipeline(runtime_description),
-                                      std::memory_order_release);
-    }
+    CreateClaimedPipeline(pipeline_to_create);
 
     {
       std::lock_guard<std::mutex> lock(creation_request_lock_);
@@ -2932,20 +2988,84 @@ void PipelineCache::CreateQueuedPipelinesOnProcessorThread() {
     Pipeline* pipeline_to_create;
     {
       std::lock_guard<std::mutex> lock(creation_request_lock_);
-      if (creation_queue_.empty()) {
+      if (creation_queue_.empty() && creation_urgent_queue_.empty()) {
         break;
       }
-      pipeline_to_create = creation_queue_.top();
-      creation_queue_.pop();
+      pipeline_to_create = PopQueuedPipelineLocked();
     }
-    PipelineRuntimeDescription runtime_description;
-    if (!PrepareRuntimeDescriptionForQueuedCreation(pipeline_to_create, runtime_description)) {
-      pipeline_to_create->state.store(nullptr, std::memory_order_release);
-      continue;
+    if (pipeline_to_create) {
+      CreateClaimedPipeline(pipeline_to_create);
     }
-    pipeline_to_create->state.store(CreateD3D12Pipeline(runtime_description),
-                                    std::memory_order_release);
   }
+}
+
+PipelineCache::Pipeline* PipelineCache::PopQueuedPipelineLocked() {
+  Pipeline* pipeline;
+  if (!creation_urgent_queue_.empty()) {
+    pipeline = creation_urgent_queue_.front();
+    creation_urgent_queue_.pop_front();
+  } else {
+    pipeline = creation_queue_.top();
+    creation_queue_.pop();
+  }
+  // A pipeline may be queued twice, normal and urgent, and only the first pop creates it.
+  if (pipeline->creation_claimed.exchange(true, std::memory_order_acq_rel)) {
+    return nullptr;
+  }
+  return pipeline;
+}
+
+void PipelineCache::CreateClaimedPipeline(Pipeline* pipeline) {
+  PipelineRuntimeDescription runtime_description;
+  FinishPipelineCreation(pipeline,
+                         PrepareRuntimeDescriptionForQueuedCreation(pipeline, runtime_description)
+                             ? CreateD3D12Pipeline(runtime_description)
+                             : nullptr);
+}
+
+void PipelineCache::FinishPipelineCreation(Pipeline* pipeline, ID3D12PipelineState* state) {
+  pipeline->state.store(state, std::memory_order_release);
+  {
+    // Under the mutex, so a waiter between its predicate check and its wait can't miss this.
+    std::lock_guard<std::mutex> lock(creation_finished_mutex_);
+    pipeline->creation_finished.store(true, std::memory_order_release);
+  }
+  creation_finished_cond_.notify_all();
+  if (pipeline->from_storage) {
+    command_processor_.GetGraphicsDriver().GetPipelinePrecompileTracker().CountPipeline(
+        state == nullptr);
+  }
+}
+
+ID3D12PipelineState* PipelineCache::AwaitPipeline(void* handle, bool wait_until_created,
+                                                  std::chrono::milliseconds async_wait) {
+  Pipeline* pipeline = static_cast<Pipeline*>(handle);
+  if (pipeline->creation_finished.load(std::memory_order_acquire)) {
+    return pipeline->state.load(std::memory_order_acquire);
+  }
+  if (wait_until_created && !pipeline->creation_claimed.exchange(true, std::memory_order_acq_rel)) {
+    // No creation thread has it: create it here rather than wait behind the whole queue.
+    CreateClaimedPipeline(pipeline);
+    return pipeline->state.load(std::memory_order_acquire);
+  }
+  if (!pipeline->creation_claimed.load(std::memory_order_acquire) && !creation_threads_.empty() &&
+      !pipeline->urgent_queued.exchange(true, std::memory_order_acq_rel)) {
+    {
+      std::lock_guard<std::mutex> lock(creation_request_lock_);
+      creation_urgent_queue_.push_back(pipeline);
+    }
+    creation_request_cond_.notify_one();
+  }
+  std::unique_lock<std::mutex> lock(creation_finished_mutex_);
+  const auto finished = [pipeline] {
+    return pipeline->creation_finished.load(std::memory_order_acquire);
+  };
+  if (wait_until_created) {
+    creation_finished_cond_.wait(lock, finished);
+  } else if (async_wait.count() > 0) {
+    creation_finished_cond_.wait_for(lock, async_wait, finished);
+  }
+  return pipeline->state.load(std::memory_order_acquire);
 }
 
 }  // namespace rex::gpu::d3d12

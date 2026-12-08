@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <deque>
 #include <memory>
 #include <optional>
@@ -430,6 +431,9 @@ class D3D12CommandProcessor : public CommandProcessor {
   bool frame_open_ = false;
   /** Title frame index, updated at the start of a frame. */
   u64 frame_current_ = 1;
+  /** Time draws of frame pipeline_wait_frame_ spent in PipelineCache::AwaitPipeline. */
+  u64 pipeline_wait_frame_ = 0;
+  std::chrono::steady_clock::duration pipeline_wait_in_frame_{};
   u64 frame_completed_ = 0;
   u64 closed_frame_submissions_[kQueueFrames] = {};
 

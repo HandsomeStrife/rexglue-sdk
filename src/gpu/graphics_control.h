@@ -13,6 +13,7 @@
 
 #include <chrono>
 #include <memory>
+#include <stop_token>
 
 #include <rex/guest.h>
 #include <rex/module.h>
@@ -24,7 +25,7 @@
 namespace rex::gpu {
 
 /** The graphics calls of the title runtime and the app. Not part of the public API. */
-REX_DECLARE_PRIVATE_INTERFACE(IGraphicsControl, 1)
+REX_DECLARE_PRIVATE_INTERFACE(IGraphicsControl, 2)
 /**
  * @return Ok, or the error that stops the launch.
  */
@@ -74,6 +75,21 @@ REX_DECLARE_PRIVATE_INTERFACE(IGraphicsControl, 1)
    *        has ended. An empty function serves nothing.
    */
   virtual void SetUIPump(MoveOnlyFunction<bool(std::chrono::milliseconds)> serve) = 0;
+
+  /**
+   * Reports whether gpu.xenos.precompile_hold_title holds the attached title until its stored
+   * pipelines are created. False without a Xenos driver.
+   */
+  virtual bool IsTitleStartHeld() const = 0;
+
+  /**
+   * Blocks until a held title may start, see IXenosGraphicsDriver::WaitForTitleStart. Returns at
+   * once when it is not held.
+   *
+   * @param stop Ends the wait for an unload.
+   * @return False when stopped, so the title must not start.
+   */
+  virtual bool WaitForTitleStart(const std::stop_token& stop) = 0;
 };
 
 }  // namespace rex::gpu

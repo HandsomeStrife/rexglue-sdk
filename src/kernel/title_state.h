@@ -431,6 +431,8 @@ class TitleState : public ITitleExit,
   bool has_image_ = false;
   bool running_ = false;
   std::jthread monitor_;
+  /** Starts the main thread of a title held for its stored pipelines. Stopped before unload. */
+  std::jthread launch_gate_;
   rex::ui::IUISystem* attached_ui_ = nullptr;
   std::filesystem::path game_data_root_;
   filesystem::MountFlags game_flags_ = filesystem::MountFlags::kNone;

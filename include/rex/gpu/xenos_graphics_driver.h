@@ -10,8 +10,13 @@
 
 #pragma once
 
+#include <chrono>
+#include <stop_token>
+
 #include <rex/gpu/graphics_driver.h>
+#include <rex/gpu/pipeline_precompile.h>
 #include <rex/types.h>
+#include <rex/utility.h>
 
 namespace rex::gpu {
 
@@ -43,6 +48,37 @@ class IXenosGraphicsDriver : public IGraphicsDriver {
 
   /** Writes a GPU register for the guest. Any guest thread. */
   virtual void WriteRegister(u32 index, u32 value) = 0;
+
+  /** See IGraphicsSystem::GetPipelinePrecompileProgress. Any thread. */
+  virtual PipelinePrecompileProgress GetPipelinePrecompileProgress() const { return {}; }
+
+  /** See IGraphicsSystem::OnPipelinePrecompileProgress. */
+  [[nodiscard]] virtual ScopeGuard OnPipelinePrecompileProgress(
+      [[maybe_unused]] MoveOnlyFunction<void(const PipelinePrecompileProgress&)> fn) {
+    return {};
+  }
+
+  /** See IGraphicsSystem::ReleaseTitleHold. Any thread. */
+  virtual void ReleaseTitleHold() {}
+
+  /** True when gpu.xenos.precompile_hold_title holds the attached title. */
+  virtual bool IsTitleStartHeld() const { return false; }
+
+  /**
+   * Blocks until the title may start: at once unless gpu.xenos.precompile_hold_title holds it,
+   * else until the stored pipelines exist, ReleaseTitleHold, the hold timeout, or a stop request.
+   * Called once per launch by the title runtime on its own thread, never the UI thread.
+   *
+   * @param stop Ends the wait without starting the title, for an unload during the hold.
+   * @return False when stopped.
+   */
+  virtual bool WaitForTitleStart([[maybe_unused]] const std::stop_token& stop) { return true; }
+
+  /** See IGraphicsSystem::GetHostGpuInfo. */
+  virtual HostGpuInfo GetHostGpuInfo() const { return {}; }
+
+  /** See IGraphicsSystem::GetShaderStorageInfo. */
+  virtual ShaderStorageInfo GetShaderStorageInfo() const { return {}; }
 };
 
 }  // namespace rex::gpu

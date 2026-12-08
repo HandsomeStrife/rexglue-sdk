@@ -10,6 +10,7 @@
  */
 
 #include <cstdlib>
+#include <format>
 
 #include <rex/assert.h>
 #include <rex/logging/log_category.h>
@@ -261,16 +262,27 @@ bool D3D12Provider::Initialize(i32 adapter_index_wanted) {
     return false;
   }
   adapter_vendor_id_ = static_cast<GPUVendorID>(adapter_desc.VendorId);
+  adapter_device_id_ = adapter_desc.DeviceId;
   int adapter_name_mb_size =
       WideCharToMultiByte(CP_UTF8, 0, adapter_desc.Description, -1, nullptr, 0, nullptr, nullptr);
   if (adapter_name_mb_size != 0) {
     char* adapter_name_mb = reinterpret_cast<char*>(alloca(adapter_name_mb_size));
     if (WideCharToMultiByte(CP_UTF8, 0, adapter_desc.Description, -1, adapter_name_mb,
                             adapter_name_mb_size, nullptr, nullptr) != 0) {
-      REXGPU_INFO("DXGI adapter: {} (vendor 0x{:04X}, device 0x{:04X})", adapter_name_mb,
-                  adapter_desc.VendorId, adapter_desc.DeviceId);
+      adapter_name_ = adapter_name_mb;
     }
   }
+  // The user-mode driver version, the one the vendor's control panel shows (a.b.c.d).
+  LARGE_INTEGER umd_version;
+  if (SUCCEEDED(adapter->CheckInterfaceSupport(__uuidof(IDXGIDevice), &umd_version))) {
+    adapter_driver_version_ = std::format(
+        "{}.{}.{}.{}", static_cast<u32>(umd_version.HighPart) >> 16,
+        static_cast<u32>(umd_version.HighPart) & 0xFFFF,
+        static_cast<u32>(umd_version.LowPart) >> 16, static_cast<u32>(umd_version.LowPart) & 0xFFFF);
+  }
+  REXGPU_INFO("DXGI adapter: {} (vendor 0x{:04X}, device 0x{:04X}, driver {})", adapter_name_,
+              adapter_desc.VendorId, adapter_desc.DeviceId,
+              adapter_driver_version_.empty() ? "unknown" : adapter_driver_version_);
 
   ID3D12Device* device;
   if (FAILED(pfn_d3d12_create_device_(adapter, D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&device)))) {

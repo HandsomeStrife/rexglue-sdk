@@ -1,5 +1,6 @@
 #include <atomic>
 #include <bit>
+#include <chrono>
 #include <format>
 #include <system_error>
 
@@ -707,7 +708,25 @@ Result<void> TitleState::Launch() {
   }
   ReportTitleLaunched();
   running_ = true;
-  GetThreadRegistry().FindByHandle(main_thread)->Resume();
+  if (graphics_ && graphics_->IsTitleStartHeld()) {
+    // gpu.xenos.precompile_hold_title: the main thread waits on its own thread while the stored
+    // pipelines are created, so the UI and the present thread keep running a loading screen.
+    REXSYS_INFO("Holding the title until its stored pipelines are created");
+    launch_gate_ =
+        platform::Spawn("Title Launch Gate", [this, main_thread](const std::stop_token& stop) {
+          const auto held_since = std::chrono::steady_clock::now();
+          if (!graphics_->WaitForTitleStart(stop)) {
+            return;
+          }
+          REXSYS_INFO("Starting the held title after {} ms",
+                      std::chrono::duration_cast<std::chrono::milliseconds>(
+                          std::chrono::steady_clock::now() - held_since)
+                          .count());
+          GetThreadRegistry().FindByHandle(main_thread)->Resume();
+        });
+  } else {
+    GetThreadRegistry().FindByHandle(main_thread)->Resume();
+  }
   monitor_ = platform::Spawn("Title Monitor", [this, main_thread](const std::stop_token&) {
     GetThreadRegistry().GetObjectWaiter().WaitGuestObject(main_thread, 0, 0, 0, nullptr);
     kernel::CloseOwned(GetObjectTable(), main_thread);
@@ -729,6 +748,8 @@ void TitleState::Unload() {
     ui_control_->DetachTitle();
     attached_ui_ = nullptr;
   }
+  // Stops a held launch first, so it can't start a title that is being torn down.
+  launch_gate_ = {};
   if (running_ && setup_complete_) {
     TerminateTitle();
   }
