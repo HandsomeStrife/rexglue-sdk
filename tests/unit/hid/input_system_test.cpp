@@ -13,8 +13,12 @@
 #include "input_harness.h"
 #include "../ui/ui_harness.h"
 
+#include <atomic>
+#include <chrono>
 #include <mutex>
 #include <string>
+#include <thread>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -323,6 +327,48 @@ REX_TEST_CASE("an overlay that asks for exclusive input blocks the pad before an
   app.GetUI().ShowOverlay("console", true);
   CHECK(input.GetState(0)->state.buttons == 0);
   app.GetUI().ShowOverlay("console", false);
+  CHECK(input.GetState(0)->state.buttons == 0);
+  g_fake[0].states[1] = Buttons(0);
+  CHECK(input.GetState(0)->state.buttons == 0);
+  g_fake[0].states[1] = Buttons(rex::hid::kPadA);
+  CHECK(input.GetState(0)->state.buttons == rex::hid::kPadA);
+  app.Shutdown();
+}
+
+REX_TEST_CASE("closing an exclusive overlay while the title reads a pad does not deadlock", "[hid]") {
+  // The title thread reads a pad: InputSystem holds its lock while the driver waits for the UI
+  // thread. Meanwhile the UI thread closes an exclusive overlay, which releases the UI block. If
+  // that release waits for InputSystem's lock, neither thread can go on.
+  rex::test_ui::UIApp app;
+  app.input_drivers = "fake_a";
+  REQUIRE(app.Start());
+  g_fake[0].devices = {MakePad(1, 0)};
+  g_fake[0].states[1] = Buttons(rex::hid::kPadA);
+  rex::hid::IInputSystem& input = app.GetInput();
+  REQUIRE(input.GetState(0).has_value());
+  app.GetUI().ShowOverlay("console", true);
+
+  g_ui_wait.timed_out = false;
+  g_ui_wait.enabled = true;
+  std::atomic<bool> read{false};
+  std::thread title([&] {
+    std::ignore = input.GetState(0);
+    read = true;
+  });
+  const auto give_up = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+  while (!g_ui_wait.waiting && !read && std::chrono::steady_clock::now() < give_up) {
+    std::this_thread::yield();
+  }
+  CHECK(g_ui_wait.waiting);
+  app.GetUI().ShowOverlay("console", false);
+  while (!read && std::chrono::steady_clock::now() < give_up) {
+    app.Pump();
+  }
+  title.join();
+  g_ui_wait.enabled = false;
+  CHECK_FALSE(g_ui_wait.timed_out);
+
+  // The button held while the overlay closed still belongs to the overlay.
   CHECK(input.GetState(0)->state.buttons == 0);
   g_fake[0].states[1] = Buttons(0);
   CHECK(input.GetState(0)->state.buttons == 0);
