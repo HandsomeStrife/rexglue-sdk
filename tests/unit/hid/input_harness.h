@@ -14,7 +14,11 @@
 #include "object_app.h"
 
 #include <array>
+#include <atomic>
+#include <chrono>
 #include <exception>
+#include <future>
+#include <memory>
 #include <functional>
 #include <map>
 #include <utility>
@@ -51,6 +55,19 @@ struct FakeState {
 
 inline std::array<FakeState, 2> g_fake;
 
+/**
+ * Makes fake_a's GetDeviceRevision wait for the UI thread, as a driver that pumps its events there
+ * does (SDL3). It posts to the UI thread and waits up to `timeout` instead of calling RunOnUIThread,
+ * so a UI thread that never comes turns into timed_out rather than a hung test.
+ */
+struct UIThreadWait {
+  std::atomic<bool> enabled{false};
+  std::atomic<bool> waiting{false};
+  std::atomic<bool> timed_out{false};
+  std::chrono::milliseconds timeout{3000};
+};
+inline UIThreadWait g_ui_wait;
+
 inline rex::hid::PadDevice MakePad(u64 id, i32 xinput_slot, const char* name = "pad") {
   rex::hid::PadDevice device;
   device.id = rex::hid::PadDeviceID{id};
@@ -63,9 +80,24 @@ template <int N>
 class FakeDriver final : public rex::hid::IInputDriver {
  public:
   std::string_view GetName() const override { return N == 0 ? "fake_a" : "fake_b"; }
-  rex::Result<void> Initialize(rex::IDriverContext&) override { return {}; }
-  void Shutdown() override {}
-  u64 GetDeviceRevision() const override { return g_fake[N].revision; }
+  rex::Result<void> Initialize(rex::IDriverContext& context) override {
+    context_ = &context;
+    return {};
+  }
+  void Shutdown() override { context_ = nullptr; }
+  u64 GetDeviceRevision() const override {
+    if (N == 0 && g_ui_wait.enabled.load() && context_ != nullptr) {
+      auto ran = std::make_shared<std::promise<void>>();
+      std::future<void> done = ran->get_future();
+      context_->PostToUIThread([ran] { ran->set_value(); });
+      g_ui_wait.waiting = true;
+      if (done.wait_for(g_ui_wait.timeout) != std::future_status::ready) {
+        g_ui_wait.timed_out = true;
+      }
+      g_ui_wait.waiting = false;
+    }
+    return g_fake[N].revision;
+  }
   void EnumerateDevices(std::vector<rex::hid::PadDevice>& out) override { out = g_fake[N].devices; }
   rex::Result<rex::hid::PadState> GetDeviceState(rex::hid::PadDeviceID id) override {
     auto found = g_fake[N].states.find(id.value);
@@ -87,6 +119,9 @@ class FakeDriver final : public rex::hid::IInputDriver {
     g_fake[N].vibrations.push_back(vibration);
     return {};
   }
+
+ private:
+  rex::IDriverContext* context_ = nullptr;
 };
 
 template <int N>
