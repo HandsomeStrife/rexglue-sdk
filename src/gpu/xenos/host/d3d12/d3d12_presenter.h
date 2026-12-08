@@ -56,6 +56,8 @@ class D3D12Presenter final : public Presenter {
   static constexpr DXGI_FORMAT kGuestOutputFormat = DXGI_FORMAT_R10G10B10A2_UNORM;
   static constexpr D3D12_RESOURCE_STATES kGuestOutputInternalState =
       D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+  /** Intermediate images between paint effects, kept at the guest output precision. */
+  static constexpr DXGI_FORMAT kGuestOutputIntermediateFormat = DXGI_FORMAT_R10G10B10A2_UNORM;
 
   /** Format used internally by Windows composition. */
   static constexpr DXGI_FORMAT kSwapChainFormat = DXGI_FORMAT_B8G8R8A8_UNORM;
@@ -140,6 +142,10 @@ class D3D12Presenter final : public Presenter {
 
   enum GuestOutputPaintRootSignatureIndex : u8 {
     kGuestOutputPaintRootSignatureIndexBilinear,
+    kGuestOutputPaintRootSignatureIndexCasSharpen,
+    kGuestOutputPaintRootSignatureIndexCasResample,
+    kGuestOutputPaintRootSignatureIndexFsrEasu,
+    kGuestOutputPaintRootSignatureIndexFsrRcas,
 
     kGuestOutputPaintRootSignatureCount,
   };
@@ -150,6 +156,17 @@ class D3D12Presenter final : public Presenter {
       case GuestOutputPaintEffect::kBilinear:
       case GuestOutputPaintEffect::kBilinearDither:
         return kGuestOutputPaintRootSignatureIndexBilinear;
+      case GuestOutputPaintEffect::kCasSharpen:
+      case GuestOutputPaintEffect::kCasSharpenDither:
+        return kGuestOutputPaintRootSignatureIndexCasSharpen;
+      case GuestOutputPaintEffect::kCasResample:
+      case GuestOutputPaintEffect::kCasResampleDither:
+        return kGuestOutputPaintRootSignatureIndexCasResample;
+      case GuestOutputPaintEffect::kFsrEasu:
+        return kGuestOutputPaintRootSignatureIndexFsrEasu;
+      case GuestOutputPaintEffect::kFsrRcas:
+      case GuestOutputPaintEffect::kFsrRcasDither:
+        return kGuestOutputPaintRootSignatureIndexFsrRcas;
       default:
         REX_UNHANDLED_CASE(effect);
         return kGuestOutputPaintRootSignatureCount;
@@ -164,13 +181,21 @@ class D3D12Presenter final : public Presenter {
     enum RTVIndex : u8 {
       kRTVIndexSwapChainBuffer0,
 
-      kRTVCount = kRTVIndexSwapChainBuffer0 + kSwapChainBufferCount,
+      /** Intermediate textures, last used at guest_output_intermediate_texture_last_usage. */
+      kRTVIndexGuestOutputIntermediate0 = kRTVIndexSwapChainBuffer0 + kSwapChainBufferCount,
+
+      // Xenia sizes this range by kGuestOutputMailboxSize - 1, which overflows the heap with more
+      // than two intermediate textures (over 4x upsampling with FSR).
+      kRTVCount = kRTVIndexGuestOutputIntermediate0 + kMaxGuestOutputPaintEffects - 1,
     };
 
     enum ViewIndex : u8 {
       kViewIndexGuestOutput0SRV,
 
-      kViewCount = kViewIndexGuestOutput0SRV + kGuestOutputMailboxSize,
+      /** Intermediate textures, last used at guest_output_intermediate_texture_last_usage. */
+      kViewIndexGuestOutputIntermediate0SRV = kViewIndexGuestOutput0SRV + kGuestOutputMailboxSize,
+
+      kViewCount = kViewIndexGuestOutputIntermediate0SRV + kMaxGuestOutputPaintEffects - 1,
     };
 
     void AwaitSwapChainUsageCompletion() {
@@ -202,6 +227,14 @@ class D3D12Presenter final : public Presenter {
     std::array<std::pair<UINT64, Microsoft::WRL::ComPtr<ID3D12Resource>>, kGuestOutputMailboxSize>
         guest_output_resource_paint_refs;
 
+    /**
+     * Intermediate textures of the guest output paint effects, refreshed when painting. In
+     * D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE while not in use.
+     */
+    std::array<Microsoft::WRL::ComPtr<ID3D12Resource>, kMaxGuestOutputPaintEffects - 1>
+        guest_output_intermediate_textures;
+    UINT64 guest_output_intermediate_texture_last_usage = 0;
+
     u32 swap_chain_width = 0;
     u32 swap_chain_height = 0;
     bool swap_chain_allows_tearing = false;
@@ -221,7 +254,10 @@ class D3D12Presenter final : public Presenter {
       guest_output_paint_root_signatures_;
   std::array<Microsoft::WRL::ComPtr<ID3D12PipelineState>,
              static_cast<size_t>(GuestOutputPaintEffect::kCount)>
-      guest_output_paint_pipelines_;
+      guest_output_paint_intermediate_pipelines_;
+  std::array<Microsoft::WRL::ComPtr<ID3D12PipelineState>,
+             static_cast<size_t>(GuestOutputPaintEffect::kCount)>
+      guest_output_paint_final_pipelines_;
 
   /**
    * Pairs of the refresher fence value of the last refresh and the nullable guest output texture.
