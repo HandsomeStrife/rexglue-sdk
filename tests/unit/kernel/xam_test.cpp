@@ -410,6 +410,9 @@ REX_TEST_CASE("VdGetCurrentDisplayGamma reports the kernel display gamma setting
   CHECK(read() == std::pair<u32, f32>{3, 2.4f});
   CHECK_FALSE(settings.display_gamma_type.Set(4));
   CHECK(read().first == 3);
+  // A power of 0 would make the title divide by zero and turn its ramp black.
+  CHECK_FALSE(settings.display_gamma_power.Set(0.0));
+  CHECK(read().second == 2.4f);
   CHECK(settings.display_gamma_type.Set(2));
   CHECK(settings.display_gamma_power.Set(2.22222233));
 }
