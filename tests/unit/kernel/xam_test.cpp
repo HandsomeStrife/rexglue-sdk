@@ -10,6 +10,7 @@
 
 #include "rex_test.h"
 
+#include <bit>
 #include <cstddef>
 #include <cstring>
 
@@ -29,6 +30,7 @@
 #include <atomic>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <rex/kernel/title_exit.h>
 #include <rex/kernel/xboxkrnl.h>
 #include <rex/title.h>
@@ -384,6 +386,32 @@ REX_TEST_CASE("VdQueryVideoMode returns the runtime video mode", "[kernel][video
     CHECK(static_cast<rex::u32>(mode.is_hi_def) == 1);
     CHECK(static_cast<rex::u32>(mode.is_interlaced) == 0);
   });
+}
+
+REX_TEST_CASE("VdGetCurrentDisplayGamma reports the kernel display gamma settings",
+              "[kernel][video]") {
+  rex::test::KernelFixture fixture;
+  auto& settings = fixture.GetRuntime().GetKernelSettings();
+  const auto read = [&fixture] {
+    std::pair<u32, f32> gamma{};
+    fixture.RunOnGuestThread([&gamma](rex::test::Caller& c) {
+      const u32 type = c.Alloc(4);
+      const u32 power = c.Alloc(4);
+      c.Kernel("VdGetCurrentDisplayGamma", {type, power});
+      gamma = {c.Load32(type), std::bit_cast<f32>(c.Load32(power))};
+    });
+    return gamma;
+  };
+  CHECK(read() == std::pair<u32, f32>{2, 2.22222233f});
+  REQUIRE(settings.display_gamma_type.Set(1));
+  CHECK(read().first == 1);
+  REQUIRE(settings.display_gamma_type.Set(3));
+  REQUIRE(settings.display_gamma_power.Set(2.4));
+  CHECK(read() == std::pair<u32, f32>{3, 2.4f});
+  CHECK_FALSE(settings.display_gamma_type.Set(4));
+  CHECK(read().first == 3);
+  CHECK(settings.display_gamma_type.Set(2));
+  CHECK(settings.display_gamma_power.Set(2.22222233));
 }
 
 namespace {

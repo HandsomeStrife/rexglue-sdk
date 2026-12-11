@@ -308,6 +308,8 @@ These settings exist while the `rexkernel` module is connected. Declared by `Ker
 | `kernel.license_mask` | `u32` | `0` | locked in game | The license bits that `XamContentGetLicenseMask` returns to the game, combined with OR. |
 | `kernel.command_line` | `string` | `""` | locked in game | Command line arguments that the game sees after `default.xex`. |
 | `kernel.debug_text_encoding` | `string` | `"utf8"` |  | Encoding of the narrow [debug text of the title](../runtime/kernel.md#debug-text-of-the-title), `utf8` or `shift_jis`. |
+| `kernel.display_gamma_type` | `u32` | `2` |  | Display gamma that `VdGetCurrentDisplayGamma` reports: 0 linear, 1 sRGB, 2 BT.709 (an HDTV, as Xenia's default) or 3 a power. The title's D3D converts its gamma ramp from sRGB to this, so 1 leaves the ramp as is. 0 to 3. |
+| `kernel.display_gamma_power` | `f64` | `2.22222233` |  | Display gamma power that `VdGetCurrentDisplayGamma` reports, used by type 3. 1 to 3. |
 
 ### title
 

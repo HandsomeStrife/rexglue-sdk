@@ -28,6 +28,12 @@ class REX_KERNEL_API KernelSettings final : public SettingOwner {
               kLockedInGame);
   REX_SETTING(std::string, debug_text_encoding, "utf8",
               "Encoding of narrow debug text of the title", Allowed("utf8", "shift_jis"));
+  REX_SETTING(u32, display_gamma_type, 2,
+              "Display gamma the title's D3D converts its gamma ramp for: 0 linear, 1 sRGB (a "
+              "PC display, leaves the ramp as is), 2 BT.709 (an HDTV) or 3 the power below",
+              Range{0, 3});
+  REX_SETTING(f64, display_gamma_power, 2.22222233, "Display gamma power, used by type 3",
+              Range{1.0, 3.0});
 
   KernelSettings();
 };

@@ -22,6 +22,7 @@
 #include <rex/xenos/format.h>
 #include <rex/xenos/packet.h>
 #include <rex/kernel/xboxkrnl.h>
+#include <rex/kernel/kernel_settings.h>
 #include <rex/logging/log_category.h>
 #include "kernel/categories.h"
 #include <rex/ppc/hook.h>
@@ -34,13 +35,6 @@
 #include "kernel/xboxkrnl/video_export.h"
 #include "kernel/title_state.h"
 #include "kernel/kernel.h"
-
-namespace {
-/** Display gamma type, 0 linear, 1 sRGB (CRT), 2 BT.709 (HDTV) or 3 power. */
-constexpr u32 kDisplayGammaType = 2;
-constexpr f64 kDisplayGammaPower = 2.22222233;
-
-}  // namespace
 
 namespace rex::kernel::xboxkrnl {
 using namespace rex::kernel;
@@ -91,9 +85,14 @@ REX_EXPORT_STUB(__imp__VdSet3dVideoFormat);
 REX_EXPORT_STUB(__imp__VdSetWSS2Data);
 REX_EXPORT_STUB(__imp__VdSetStudioRGBMode);
 
+/**
+ * Read on every call: the title's D3D rebuilds its ramp conversion table when the answer changes,
+ * so a new kernel.display_gamma_type applies the next time the title sets a gamma ramp.
+ */
 void VdGetCurrentDisplayGamma_entry(MappedU32 type_ptr, MappedF32 power_ptr) {
-  *type_ptr = kDisplayGammaType;
-  *power_ptr = static_cast<f32>(kDisplayGammaPower);
+  const auto& settings = kernel::GetCurrentState().GetKernelSettings();
+  *type_ptr = settings.display_gamma_type.Get();
+  *power_ptr = static_cast<f32>(settings.display_gamma_power.Get());
 }
 
 struct X_D3DPRIVATE_RECT {
